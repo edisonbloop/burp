@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { adminSetAwardVotingOpen } from "@/lib/awards-actions";
-import { AWARD_BY_SLUG, type AdminAwards } from "@/types/awards";
+import { adminGetAwardLink, adminResetAwardVoter, adminSetAwardVotingOpen } from "@/lib/awards-actions";
+import { AWARD_BY_SLUG, AWARD_CATEGORIES, type AdminAwards, type AdminAwardVoter } from "@/types/awards";
 
 const accent = { fontFamily: "var(--font-accent)" };
 const display = { fontFamily: "var(--font-display)" };
@@ -16,6 +16,34 @@ export default function AdminAwardsPanel({ awards }: { awards: AdminAwards }) {
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [linkCopied, setLinkCopied] = useState<string | null>(null);
+  const [showVoters, setShowVoters] = useState(false);
+
+  function copyPersonLink(p: AdminAwardVoter) {
+    setError("");
+    start(async () => {
+      const res = p.token ? { token: p.token } : await adminGetAwardLink(p.id);
+      if (!res.token) return setError(("error" in res && res.error) || "Couldn't make a link.");
+      try {
+        await navigator.clipboard.writeText(`${window.location.origin}/awards?me=${res.token}`);
+        setLinkCopied(p.id);
+        setTimeout(() => setLinkCopied(null), 1800);
+      } catch {}
+      if (!p.token) router.refresh();
+    });
+  }
+
+  function reset(p: AdminAwardVoter) {
+    if (!confirm(`Free up ${p.name}'s name? Their ${p.voted} vote${p.voted === 1 ? "" : "s"} will be deleted and any link you sent them stops working.`)) return;
+    setError("");
+    start(async () => {
+      const res = await adminResetAwardVoter(p.id);
+      if (res.error) setError(res.error);
+      else router.refresh();
+    });
+  }
+
+  const finished = awards.people.filter((p) => p.voted === AWARD_CATEGORIES.length).length;
 
   function setOpen(open: boolean) {
     if (!open && !confirm("Close voting? Members won't be able to vote or change votes.")) return;
@@ -41,7 +69,7 @@ export default function AdminAwardsPanel({ awards }: { awards: AdminAwards }) {
         <div className="flex flex-wrap gap-3">
           <div className="rounded-2xl border border-stone-edge bg-white px-5 py-3">
             <div className="text-2xl font-bold text-ink" style={display}>{awards.voterCount}</div>
-            <div className="text-[10px] font-bold tracking-widest uppercase text-stone-light" style={accent}>Members voted</div>
+            <div className="text-[10px] font-bold tracking-widest uppercase text-stone-light" style={accent}>People voted</div>
           </div>
           <div className={`rounded-2xl border px-5 py-3 ${awards.open ? "border-green-200 bg-green-50" : "border-stone-edge bg-parchment-soft"}`}>
             <div className={`text-2xl font-bold ${awards.open ? "text-green-700" : "text-stone-mid"}`} style={display}>
@@ -74,9 +102,52 @@ export default function AdminAwardsPanel({ awards }: { awards: AdminAwards }) {
       {error && <p className="text-sm text-red-700">{error}</p>}
 
       <p className="text-sm text-stone-mid">
-        Nominees are everyone in People (CRM) who isn&rsquo;t marked Inactive. Members linked to a person in the CRM can&rsquo;t vote
-        for themselves. Results here are for admins only — keep them off the projector until the reveal.
+        Everyone in People (CRM) who isn&rsquo;t marked Inactive can vote and be voted for — no sign-in. People pick their own
+        name on the voting page, which locks it to their device. You can also copy someone&rsquo;s private link and send it to
+        them. Results here are for admins only — keep them off the projector until the reveal.
       </p>
+
+      <section className="rounded-2xl border border-stone-edge bg-white">
+        <button onClick={() => setShowVoters((v) => !v)} className="w-full flex items-center justify-between px-5 py-4 text-left">
+          <span className="font-bold text-ink text-lg" style={display}>
+            Who&rsquo;s voted
+            <span className="ml-3 text-sm font-normal text-stone-mid" style={{ fontFamily: "var(--font-sans)" }}>
+              {finished} finished · {awards.voterCount} started · {awards.people.length} on the list
+            </span>
+          </span>
+          <span className="text-stone-light">{showVoters ? "▴" : "▾"}</span>
+        </button>
+        {showVoters && (
+          <ul className="divide-y divide-parchment-deep border-t border-parchment-deep">
+            {awards.people.map((p) => (
+              <li key={p.id} className="flex flex-wrap items-center gap-3 px-5 py-2.5 text-sm">
+                <span className="flex-1 min-w-40 text-ink">{p.name}</span>
+                <span
+                  className={`text-xs ${
+                    p.voted === AWARD_CATEGORIES.length ? "text-green-700 font-semibold" : p.voted ? "text-amber-700" : "text-stone-light"
+                  }`}
+                >
+                  {p.voted === AWARD_CATEGORIES.length
+                    ? "✓ All done"
+                    : p.voted
+                      ? `${p.voted} of ${AWARD_CATEGORIES.length}`
+                      : p.token
+                        ? "Name picked, no votes yet"
+                        : "Not started"}
+                </span>
+                <button onClick={() => copyPersonLink(p)} disabled={pending} className="text-xs font-semibold text-gold-deep hover:underline disabled:opacity-50">
+                  {linkCopied === p.id ? "Copied ✓" : "Copy their link"}
+                </button>
+                {p.token && (
+                  <button onClick={() => reset(p)} disabled={pending} className="text-xs text-stone-light hover:text-red-700 disabled:opacity-50">
+                    Reset
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       <div className="grid gap-4 md:grid-cols-2">
         {awards.results.map((r) => {

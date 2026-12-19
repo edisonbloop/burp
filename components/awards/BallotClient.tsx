@@ -1,36 +1,75 @@
 "use client";
 
-import Link from "next/link";
-import { useEffect, useMemo, useRef, useState, useTransition } from "react";
-import { getSupabaseBrowserClient } from "@/lib/supabase-client";
-import { castAwardVote, clearAwardVote, getAwardBallot } from "@/lib/awards-actions";
-import { AWARD_CATEGORIES, AWARD_REASON_MAX, type AwardBallot, type AwardNominee, type MyAwardVote } from "@/types/awards";
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { castAwardVote, claimAwardVoter, clearAwardVote, getAwardBallot, releaseAwardVoter } from "@/lib/awards-actions";
+import {
+  AWARD_CATEGORIES,
+  AWARD_REASON_MAX,
+  type AwardBallot,
+  type AwardNominee,
+  type AwardPerson,
+  type MyAwardVote,
+} from "@/types/awards";
 import Initials from "./Initials";
 
 const accent = { fontFamily: "var(--font-accent)" };
 const display = { fontFamily: "var(--font-display)" };
 const TOTAL = AWARD_CATEGORIES.length;
+const STORE = "burp_awards_voter";
 
-async function token() {
-  const { data } = await getSupabaseBrowserClient().auth.getSession();
-  return data.session?.access_token ?? null;
+function readToken(): string | null {
+  try {
+    return localStorage.getItem(STORE);
+  } catch {
+    return null;
+  }
+}
+function writeToken(token: string | null) {
+  try {
+    if (token) localStorage.setItem(STORE, token);
+    else localStorage.removeItem(STORE);
+  } catch {
+    /* storage blocked — the ballot still works for this visit */
+  }
 }
 
-type Ready = Extract<AwardBallot, { signedIn: true }>;
+type Ready = Extract<AwardBallot, { state: "ready" }>;
+type Choose = Extract<AwardBallot, { state: "choose" }>;
 
 export default function BallotClient() {
   const [ballot, setBallot] = useState<AwardBallot | null>(null);
+  const [token, setToken] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
+  const load = useCallback(
+    (t: string | null) =>
+      getAwardBallot(t)
+        .then((b) => {
+          // A stored token that no longer works (an admin reset the name) is dropped.
+          if (b.state === "choose" && t) writeToken(null);
+          setToken(b.state === "ready" ? t : null);
+          setBallot(b);
+        })
+        .catch(() => setFailed(true)),
+    []
+  );
+
   useEffect(() => {
-    let cancelled = false;
-    token()
-      .then(getAwardBallot)
-      .then((b) => !cancelled && setBallot(b))
-      .catch(() => !cancelled && setFailed(true));
-    return () => {
-      cancelled = true;
-    };
+    // A private link (?me=…) from an admin moves someone's ballot to this device.
+    const url = new URL(window.location.href);
+    const fromLink = url.searchParams.get("me");
+    if (fromLink) {
+      writeToken(fromLink);
+      url.searchParams.delete("me");
+      window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+    }
+    getAwardBallot(fromLink ?? readToken())
+      .then((b) => {
+        if (b.state === "choose") writeToken(null);
+        setToken(b.state === "ready" ? fromLink ?? readToken() : null);
+        setBallot(b);
+      })
+      .catch(() => setFailed(true));
   }, []);
 
   if (failed) {
@@ -38,30 +77,157 @@ export default function BallotClient() {
   }
   if (!ballot) return <div className="h-[28rem] rounded-[2rem] bg-parchment-soft animate-pulse" aria-label="Loading" />;
 
-  if (!ballot.signedIn) {
+  if (ballot.state === "choose") {
+    return (
+      <ChooseName
+        ballot={ballot}
+        onClaimed={(t) => {
+          writeToken(t);
+          setBallot(null);
+          load(t);
+        }}
+      />
+    );
+  }
+
+  return (
+    <Ballot
+      key={ballot.me.id}
+      initial={ballot}
+      token={token}
+      onSwitch={() => {
+        writeToken(null);
+        setBallot(null);
+        load(null);
+      }}
+    />
+  );
+}
+
+function ChooseName({ ballot, onClaimed }: { ballot: Choose; onClaimed: (token: string) => void }) {
+  const [query, setQuery] = useState("");
+  const [picked, setPicked] = useState<AwardPerson | null>(null);
+  const [error, setError] = useState("");
+  const [pending, start] = useTransition();
+
+  const filtered = ballot.people.filter((p) => p.name.toLowerCase().includes(query.trim().toLowerCase()));
+
+  function confirm() {
+    if (!picked) return;
+    setError("");
+    start(async () => {
+      const res = await claimAwardVoter(picked.id);
+      if (res.token) onClaimed(res.token);
+      else setError(res.error ?? "Something went wrong.");
+    });
+  }
+
+  if (!ballot.open) {
     return (
       <div className="text-center bg-white/70 border border-stone-edge rounded-[2rem] p-8 sm:p-12 shadow-sm">
         <h2 className="text-3xl sm:text-4xl font-bold text-ink mb-3" style={display}>
-          Sign in to vote
+          Voting has closed
         </h2>
-        <p className="text-stone-mid max-w-sm mx-auto mb-8">
-          Voting is for BURP members, one ballot each. Nobody else sees who you voted for.
-        </p>
-        <Link
-          href="/signin?redirect=/awards"
-          className="inline-block px-10 py-4 rounded-full bg-ink text-vellum text-xs font-bold uppercase tracking-[0.25em] hover:bg-stone transition-colors"
-          style={accent}
-        >
-          Sign in
-        </Link>
+        <p className="text-stone-mid max-w-sm mx-auto">Thank you to everyone who voted. See you at the anniversary celebration!</p>
       </div>
     );
   }
 
-  return <Ballot initial={ballot} />;
+  if (picked) {
+    return (
+      <div className="text-center bg-white border border-stone-edge rounded-[2rem] p-8 sm:p-12 shadow-sm animate-[fadeUp_.35s_ease-out]">
+        <div className="flex justify-center mb-5">
+          <span className="rounded-full p-1 bg-gradient-to-b from-gold-glow to-gold-deep">
+            <Initials name={picked.name} size="xl" />
+          </span>
+        </div>
+        <p className="text-[10px] font-bold tracking-[0.3em] uppercase text-gold-deep mb-2" style={accent}>
+          Voting as
+        </p>
+        <h2 className="text-3xl sm:text-4xl font-bold text-ink mb-3" style={display}>
+          {picked.name}
+        </h2>
+        <p className="text-sm text-stone-mid max-w-sm mx-auto mb-8">
+          Your name is locked to this phone or browser once you start, so please make sure it&rsquo;s really you.
+        </p>
+        {error && <p className="text-sm text-danger-earthen mb-5 max-w-sm mx-auto">{error}</p>}
+        <div className="flex flex-col sm:flex-row gap-3 justify-center">
+          <button
+            onClick={confirm}
+            disabled={pending}
+            className="px-10 py-4 rounded-full bg-ink text-vellum text-xs font-bold uppercase tracking-[0.25em] hover:bg-stone transition-colors disabled:opacity-50"
+            style={accent}
+          >
+            {pending ? "Starting…" : "Yes, that’s me"}
+          </button>
+          <button
+            onClick={() => {
+              setPicked(null);
+              setError("");
+            }}
+            className="px-6 py-4 text-sm text-stone-mid hover:text-ink"
+          >
+            ← Pick another name
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="bg-white border border-stone-edge rounded-[2rem] shadow-sm overflow-hidden">
+      <header className="px-6 sm:px-10 pt-8 sm:pt-10 pb-6 text-center border-b border-parchment-deep bg-gradient-to-b from-gold-wash/60 to-transparent">
+        <p className="text-[10px] font-bold tracking-[0.3em] uppercase text-gold-deep mb-3" style={accent}>
+          Before you vote
+        </p>
+        <h2 className="text-3xl sm:text-4xl font-bold text-ink mb-2" style={display}>
+          Who are you?
+        </h2>
+        <p className="text-stone-mid max-w-sm mx-auto">Find your name. Nobody else sees how you vote, and you won&rsquo;t be on your own ballot.</p>
+      </header>
+      <div className="px-5 sm:px-10 py-6 space-y-4">
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Start typing your name…"
+          autoFocus
+          className="w-full rounded-full border border-stone-edge bg-parchment-soft px-5 py-3 text-sm text-ink placeholder:text-stone-light focus:outline-none focus:border-gold focus:bg-white"
+        />
+        {ballot.people.length === 0 ? (
+          <p className="text-center text-stone-mid py-8">The list of names isn&rsquo;t ready yet — check back soon.</p>
+        ) : (
+          <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:max-h-[28rem] sm:overflow-y-auto sm:pr-1 sm:-mr-1">
+            {filtered.map((p) => (
+              <li key={p.id}>
+                <button
+                  type="button"
+                  onClick={() => setPicked(p)}
+                  disabled={p.taken}
+                  className="w-full flex items-center gap-3 rounded-2xl border border-stone-edge bg-white px-3 py-2.5 text-left transition-all hover:border-gold-soft hover:bg-parchment-soft disabled:opacity-45 disabled:hover:bg-white disabled:hover:border-stone-edge"
+                >
+                  <Initials name={p.name} />
+                  <span className="flex-1 truncate text-sm text-ink">{p.name}</span>
+                  {p.taken && <span className="text-[11px] text-stone-light">Already voting</span>}
+                </button>
+              </li>
+            ))}
+            {filtered.length === 0 && (
+              <li className="col-span-full text-center text-sm text-stone-light py-6">
+                No one matches “{query}”. If you&rsquo;re not on the list, ask an admin to add you.
+              </li>
+            )}
+          </ul>
+        )}
+        <p className="text-xs text-stone-light text-center pt-2">
+          Name already taken, or you started on another device? Ask an admin for your private voting link.
+        </p>
+      </div>
+    </div>
+  );
 }
 
-function Ballot({ initial }: { initial: Ready }) {
+export function Ballot({ initial, token, onSwitch }: { initial: Ready; token: string | null; onSwitch: () => void }) {
   const [votes, setVotes] = useState<Record<string, MyAwardVote>>(initial.votes);
   const firstOpen = AWARD_CATEGORIES.findIndex((c) => !initial.votes[c.slug]);
   // Start at the first unvoted award; a finished ballot opens on the summary.
@@ -76,6 +242,19 @@ function Ballot({ initial }: { initial: Ready }) {
   const [error, setError] = useState("");
   const [pending, start] = useTransition();
   const topRef = useRef<HTMLDivElement>(null);
+
+  function notMe() {
+    const n = Object.keys(votes).length;
+    const msg = n
+      ? `Switch names? The ${n} vote${n === 1 ? "" : "s"} you've made as ${initial.me.name} will be deleted and the name freed up.`
+      : `Switch names? ${initial.me.name} will be freed up for the right person.`;
+    if (!confirm(msg)) return;
+    start(async () => {
+      const res = await releaseAwardVoter(token);
+      if (res.error) setError(res.error);
+      else onSwitch();
+    });
+  }
 
   const open = initial.open;
   const award = AWARD_CATEGORIES[index];
@@ -121,7 +300,7 @@ function Ballot({ initial }: { initial: Ready }) {
     if (unchanged) return go(index + 1);
 
     start(async () => {
-      const res = await castAwardVote(await token(), {
+      const res = await castAwardVote(token, {
         category: award.slug,
         nominee_id: picks[0],
         partner_id: picks[1] ?? null,
@@ -137,7 +316,7 @@ function Ballot({ initial }: { initial: Ready }) {
   function clear() {
     if (!award || !votes[award.slug]) return setPicks([]);
     start(async () => {
-      const res = await clearAwardVote(await token(), award.slug);
+      const res = await clearAwardVote(token, award.slug);
       if (res.error) return setError(res.error);
       setVotes((v) => {
         const next = { ...v };
@@ -158,6 +337,18 @@ function Ballot({ initial }: { initial: Ready }) {
           Voting has closed — thank you for taking part! Here&rsquo;s how you voted.
         </div>
       )}
+
+      <div className="flex items-center justify-center gap-2 text-sm text-stone-mid">
+        <Initials name={initial.me.name} size="sm" />
+        <span>
+          Voting as <span className="font-semibold text-ink">{initial.me.name}</span>
+        </span>
+        {open && (
+          <button type="button" onClick={notMe} disabled={pending} className="text-xs text-stone-light hover:text-ink underline underline-offset-4 ml-1">
+            Not you?
+          </button>
+        )}
+      </div>
 
       {/* Progress */}
       <div className="bg-white/70 border border-stone-edge rounded-3xl p-5 sm:p-6 shadow-sm">

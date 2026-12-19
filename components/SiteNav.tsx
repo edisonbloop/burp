@@ -126,7 +126,7 @@ export default function SiteNav() {
         </Link>
 
         {/* Desktop nav */}
-        <nav className="hidden lg:flex items-center gap-6">
+        <nav className="hidden lg:flex items-center gap-4 xl:gap-6">
           {navItems.map((item) =>
             item.children ? (
               <DesktopNavDropdown key={item.href} item={item} pathname={pathname} />

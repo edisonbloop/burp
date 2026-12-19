@@ -1,5 +1,6 @@
 "use server";
 
+import { randomBytes } from "crypto";
 import { revalidatePath } from "next/cache";
 import { requireAdminSession } from "./admin-session";
 import { getSupabase } from "./supabase";
@@ -16,25 +17,24 @@ import {
 } from "@/types/awards";
 
 /**
- * The BURP Awards 2026. Signed-in members vote once per award (a pair for the
- * pair awards) and can change their mind until voting closes. Nominees are the
- * CRM roster minus inactive people, and never the voter themself (when their
- * account is linked to a person). Results are only ever shown to admins — the
- * winners are revealed on the night.
+ * The BURP Awards 2026 — no sign-in. People pick their own name from the CRM
+ * roster (everyone not marked inactive). The first device to pick a name gets
+ * a secret token for it, so each person votes once and nobody else can use
+ * their name afterwards; an admin can reset a name picked by mistake.
+ *
+ * Each voter makes one pick per award (a pair for the pair awards) and can
+ * change their mind until voting closes. They never see themselves on the
+ * ballot. Results are only shown to admins — winners are revealed on the night.
  */
 
-const TABLE = "award_votes";
+const VOTES = "award_votes";
+const VOTERS = "award_voters";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const clean = (s: string | null | undefined, max: number) => (s ?? "").trim().replace(/\s+/g, " ").slice(0, max);
 
-async function memberId(accessToken: string | null | undefined) {
-  if (!accessToken) return null;
-  try {
-    const { data } = await getSupabase().auth.getUser(accessToken);
-    return data.user?.id ?? null;
-  } catch {
-    return null;
-  }
+function makeToken() {
+  const alphabet = "abcdefghjkmnpqrstuvwxyz23456789";
+  return Array.from(randomBytes(20), (b) => alphabet[b % alphabet.length]).join("");
 }
 
 async function votingOpen(): Promise<boolean> {
@@ -42,51 +42,81 @@ async function votingOpen(): Promise<boolean> {
   return data?.voting_open ?? true;
 }
 
-async function allNominees(): Promise<(AwardNominee & { linked_user_id: string | null })[]> {
-  const { data } = await getSupabase()
-    .from("people")
-    .select("id, full_name, linked_user_id")
-    .neq("status", "inactive")
-    .order("full_name");
-  return (data ?? []).map((p) => ({ id: p.id, name: p.full_name, linked_user_id: p.linked_user_id }));
+/** Everyone who can vote and be voted for: the roster minus inactive people. */
+async function roster(): Promise<AwardNominee[]> {
+  const { data } = await getSupabase().from("people").select("id, full_name").neq("status", "inactive").order("full_name");
+  return (data ?? []).map((p) => ({ id: p.id, name: p.full_name }));
 }
 
-async function voterCount() {
-  const { data } = await getSupabase().from(TABLE).select("voter_id");
-  return new Set((data ?? []).map((v) => v.voter_id)).size;
+/** The person a voter token belongs to, or null. */
+async function voterFor(token: string | null | undefined): Promise<string | null> {
+  if (!token || token.length > 64) return null;
+  const { data } = await getSupabase().from(VOTERS).select("person_id").eq("token", token).maybeSingle();
+  return data?.person_id ?? null;
 }
 
-export async function getAwardBallot(accessToken: string | null): Promise<AwardBallot> {
-  const voter = await memberId(accessToken);
-  if (!voter) return { signedIn: false };
-
+export async function getAwardBallot(token: string | null): Promise<AwardBallot> {
   const supabase = getSupabase();
-  const [open, people, mine, count] = await Promise.all([
-    votingOpen(),
-    allNominees(),
-    supabase.from(TABLE).select("category, nominee_id, partner_id, reason").eq("voter_id", voter),
-    voterCount(),
-  ]);
+  const [open, people, me] = await Promise.all([votingOpen(), roster(), voterFor(token)]);
+  const self = me ? people.find((p) => p.id === me) : undefined;
 
+  if (!self) {
+    const { data: claimed } = await supabase.from(VOTERS).select("person_id");
+    const taken = new Set((claimed ?? []).map((c) => c.person_id));
+    return { state: "choose", open, people: people.map((p) => ({ ...p, taken: taken.has(p.id) })) };
+  }
+
+  const { data: mine } = await supabase.from(VOTES).select("category, nominee_id, partner_id, reason").eq("voter_person_id", self.id);
   const votes: Record<string, MyAwardVote> = {};
-  for (const v of mine.data ?? []) votes[v.category] = { nominee_id: v.nominee_id, partner_id: v.partner_id, reason: v.reason };
+  for (const v of mine ?? []) votes[v.category] = { nominee_id: v.nominee_id, partner_id: v.partner_id, reason: v.reason };
 
-  return {
-    signedIn: true,
-    open,
-    nominees: people.filter((p) => p.linked_user_id !== voter).map(({ id, name }) => ({ id, name })),
-    votes,
-    voterCount: count,
-  };
+  return { state: "ready", open, me: self, nominees: people.filter((p) => p.id !== self.id), votes };
+}
+
+/** Pick your own name. Only works for a name nobody has picked yet. */
+export async function claimAwardVoter(personId: string): Promise<{ token?: string; error?: string }> {
+  try {
+    if (!UUID.test(personId)) return { error: "Pick your name from the list." };
+    if (!(await votingOpen())) return { error: "Voting has closed — thank you!" };
+    const person = (await roster()).find((p) => p.id === personId);
+    if (!person) return { error: "That name isn't on the list any more — refresh and try again." };
+
+    const token = makeToken();
+    const { error } = await getSupabase().from(VOTERS).insert({ person_id: personId, token });
+    if (error) {
+      if (error.code === "23505") {
+        return {
+          error: `Someone has already started voting as ${person.name}. If that was you on another phone or browser, carry on there — or ask an admin for your voting link.`,
+        };
+      }
+      return { error: "Couldn't start your ballot. Please try again." };
+    }
+    return { token };
+  } catch {
+    return { error: "Couldn't start your ballot. Please try again." };
+  }
+}
+
+/** "Not me": give a name back, deleting its votes. Needs that name's token. */
+export async function releaseAwardVoter(token: string | null): Promise<{ error?: string }> {
+  try {
+    if (!(await votingOpen())) return { error: "Voting has closed." };
+    const voter = await voterFor(token);
+    if (!voter) return {};
+    const { error } = await getSupabase().from(VOTERS).delete().eq("person_id", voter).eq("token", token!);
+    return error ? { error: "Couldn't switch names. Please try again." } : {};
+  } catch {
+    return { error: "Couldn't switch names. Please try again." };
+  }
 }
 
 export async function castAwardVote(
-  accessToken: string | null,
+  token: string | null,
   input: { category: string; nominee_id: string; partner_id?: string | null; reason?: string | null }
 ): Promise<{ error?: string }> {
   try {
-    const voter = await memberId(accessToken);
-    if (!voter) return { error: "Please sign in again to vote." };
+    const voter = await voterFor(token);
+    if (!voter) return { error: "Your ballot link isn't valid any more — refresh the page and pick your name again." };
 
     const award = AWARD_BY_SLUG.get(input.category);
     if (!award) return { error: "That award doesn't exist." };
@@ -95,37 +125,33 @@ export async function castAwardVote(
     const picks = [input.nominee_id, ...(award.pair ? [input.partner_id ?? ""] : [])];
     if (!picks.every((id) => UUID.test(id))) return { error: award.pair ? "Pick two people for this one." : "Pick someone first." };
     if (award.pair && picks[0] === picks[1]) return { error: "Pick two different people." };
+    if (picks.includes(voter)) return { error: "Nice try — you can't vote for yourself 😄" };
 
-    const valid = new Map((await allNominees()).map((p) => [p.id, p]));
-    for (const id of picks) {
-      const p = valid.get(id);
-      if (!p) return { error: "That person isn't on the list any more — refresh and try again." };
-      if (p.linked_user_id === voter) return { error: "Nice try — you can't vote for yourself 😄" };
-    }
+    const valid = new Set((await roster()).map((p) => p.id));
+    if (!picks.every((id) => valid.has(id))) return { error: "That person isn't on the list any more — refresh and try again." };
 
     // Store pairs in a fixed order so "A & B" and "B & A" count as the same pair.
     const [nominee_id, partner_id] = award.pair ? [...picks].sort() : [picks[0], null];
     const reason = clean(input.reason, AWARD_REASON_MAX) || null;
 
     const { error } = await getSupabase()
-      .from(TABLE)
+      .from(VOTES)
       .upsert(
-        { voter_id: voter, category: award.slug, nominee_id, partner_id, reason, updated_at: new Date().toISOString() },
-        { onConflict: "voter_id,category" }
+        { voter_person_id: voter, category: award.slug, nominee_id, partner_id, reason, updated_at: new Date().toISOString() },
+        { onConflict: "voter_person_id,category" }
       );
-    if (error) return { error: "Couldn't save your vote. Please try again." };
-    return {};
+    return error ? { error: "Couldn't save your vote. Please try again." } : {};
   } catch {
     return { error: "Couldn't save your vote. Please try again." };
   }
 }
 
-export async function clearAwardVote(accessToken: string | null, category: string): Promise<{ error?: string }> {
+export async function clearAwardVote(token: string | null, category: string): Promise<{ error?: string }> {
   try {
-    const voter = await memberId(accessToken);
-    if (!voter) return { error: "Please sign in again." };
+    const voter = await voterFor(token);
+    if (!voter) return { error: "Your ballot link isn't valid any more — refresh the page." };
     if (!(await votingOpen())) return { error: "Voting has closed." };
-    const { error } = await getSupabase().from(TABLE).delete().eq("voter_id", voter).eq("category", category);
+    const { error } = await getSupabase().from(VOTES).delete().eq("voter_person_id", voter).eq("category", category);
     return error ? { error: "Couldn't clear that vote." } : {};
   } catch {
     return { error: "Couldn't clear that vote." };
@@ -134,15 +160,17 @@ export async function clearAwardVote(accessToken: string | null, category: strin
 
 // ── Admin ────────────────────────────────────────────────────────────────
 
-async function tally(): Promise<{ voterCount: number; results: AwardResult[] }> {
+async function tally(): Promise<Omit<AdminAwards, "open">> {
   const supabase = getSupabase();
-  const [{ data: votes }, { data: people }] = await Promise.all([
-    supabase.from(TABLE).select("voter_id, category, nominee_id, partner_id, reason"),
+  const [{ data: votes }, { data: people }, { data: voters }, active] = await Promise.all([
+    supabase.from(VOTES).select("voter_person_id, category, nominee_id, partner_id, reason"),
     supabase.from("people").select("id, full_name"),
+    supabase.from(VOTERS).select("person_id, token"),
+    roster(),
   ]);
   const nameOf = new Map((people ?? []).map((p) => [p.id, p.full_name as string]));
 
-  const results = AWARD_CATEGORIES.map((award) => {
+  const results: AwardResult[] = AWARD_CATEGORIES.map((award) => {
     const rows = (votes ?? []).filter((v) => v.category === award.slug);
     const byKey = new Map<string, AwardStanding>();
     for (const v of rows) {
@@ -157,7 +185,15 @@ async function tally(): Promise<{ voterCount: number; results: AwardResult[] }> 
     return { slug: award.slug, totalVotes: rows.length, standings };
   });
 
-  return { voterCount: new Set((votes ?? []).map((v) => v.voter_id)).size, results };
+  const tokenOf = new Map((voters ?? []).map((v) => [v.person_id, v.token as string]));
+  const countOf = new Map<string, number>();
+  for (const v of votes ?? []) countOf.set(v.voter_person_id, (countOf.get(v.voter_person_id) ?? 0) + 1);
+
+  return {
+    voterCount: countOf.size,
+    results,
+    people: active.map((p) => ({ ...p, token: tokenOf.get(p.id) ?? null, voted: countOf.get(p.id) ?? 0 })),
+  };
 }
 
 export async function adminGetAwards(): Promise<AdminAwards> {
@@ -166,7 +202,7 @@ export async function adminGetAwards(): Promise<AdminAwards> {
     const [open, t] = await Promise.all([votingOpen(), tally()]);
     return { open, ...t };
   } catch {
-    return { open: false, voterCount: 0, results: [] };
+    return { open: false, voterCount: 0, results: [], people: [] };
   }
 }
 
@@ -175,6 +211,29 @@ export async function adminSetAwardVotingOpen(open: boolean): Promise<{ error?: 
   const { error } = await getSupabase().from("award_settings").upsert({ id: 1, voting_open: open });
   if (error) return { error: "Couldn't update voting." };
   revalidatePath("/admin");
-  revalidatePath("/awards");
+  return {};
+}
+
+/** A private voting link for someone, so they skip the name picker. */
+export async function adminGetAwardLink(personId: string): Promise<{ token?: string; error?: string }> {
+  await requireAdminSession();
+  if (!UUID.test(personId)) return { error: "Unknown person." };
+  const supabase = getSupabase();
+  const { data: existing } = await supabase.from(VOTERS).select("token").eq("person_id", personId).maybeSingle();
+  if (existing) return { token: existing.token };
+  const token = makeToken();
+  const { error } = await supabase.from(VOTERS).insert({ person_id: personId, token });
+  if (error) return { error: "Couldn't make a link for them." };
+  revalidatePath("/admin");
+  return { token };
+}
+
+/** Free up a name picked by mistake. Their votes are deleted with it. */
+export async function adminResetAwardVoter(personId: string): Promise<{ error?: string }> {
+  await requireAdminSession();
+  if (!UUID.test(personId)) return { error: "Unknown person." };
+  const { error } = await getSupabase().from(VOTERS).delete().eq("person_id", personId);
+  if (error) return { error: "Couldn't reset that name." };
+  revalidatePath("/admin");
   return {};
 }

@@ -94,14 +94,21 @@ export interface MyAwardVote {
   reason: string | null;
 }
 
+export interface AwardPerson extends AwardNominee {
+  /** Someone has already picked this name on another device. */
+  taken: boolean;
+}
+
 export type AwardBallot =
-  | { signedIn: false }
+  /** No valid voter token in this browser: pick your name first. */
+  | { state: "choose"; open: boolean; people: AwardPerson[] }
   | {
-      signedIn: true;
+      state: "ready";
       open: boolean;
+      me: AwardNominee;
+      /** Everyone you can vote for (never yourself). */
       nominees: AwardNominee[];
       votes: Record<string, MyAwardVote>;
-      voterCount: number;
     };
 
 /** One nominee (or pair) in a category's results. */
@@ -118,8 +125,18 @@ export interface AwardResult {
   standings: AwardStanding[];
 }
 
+export interface AdminAwardVoter {
+  id: string;
+  name: string;
+  /** Null until they pick their name on the voting page. */
+  token: string | null;
+  /** How many awards they've voted in. */
+  voted: number;
+}
+
 export interface AdminAwards {
   open: boolean;
   voterCount: number;
   results: AwardResult[];
+  people: AdminAwardVoter[];
 }
