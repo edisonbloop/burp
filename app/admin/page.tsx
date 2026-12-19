@@ -13,6 +13,7 @@ import { getAdminAssessmentResults } from "@/lib/admin-assessment-actions";
 import { getActiveRound as getActiveOutreachRound, adminGetRoundOverview as adminGetOutreachOverview } from "@/lib/outreach-actions";
 import { adminGetBirthdayCards } from "@/lib/birthday-actions";
 import { adminGetThanksgiving } from "@/lib/thanksgiving-actions";
+import { adminGetAwards } from "@/lib/awards-actions";
 import AdminLogin from "./AdminLogin";
 import AdminTabs from "./AdminTabs";
 import PageHeader from "@/components/PageHeader";
@@ -71,6 +72,7 @@ export default async function AdminPage() {
     outreachRound,
     birthdayCards,
     thanksgiving,
+    awards,
   ] = await Promise.all([
     getAdminStones(),
     getPlansWithDiscussions(),
@@ -88,6 +90,7 @@ export default async function AdminPage() {
     getActiveOutreachRound(),
     adminGetBirthdayCards(),
     adminGetThanksgiving(),
+    adminGetAwards(),
   ]);
 
   const secretSantaOverview = secretSantaRound
@@ -143,6 +146,7 @@ export default async function AdminPage() {
             { label: "Outreach Voters", value: outreachOverview.totalVoters },
             { label: "Birthday Cards", value: birthdayCards.length },
             { label: "Thanksgiving RSVPs", value: thanksgiving.rsvps.length },
+            { label: "Award Voters", value: awards.voterCount },
           ].map(({ label, value, highlight }) => (
             <div
               key={label}
@@ -191,6 +195,7 @@ export default async function AdminPage() {
           birthdayCards={birthdayCards}
           thanksgivingRsvps={thanksgiving.rsvps}
           thanksgivingOpen={thanksgiving.open}
+          awards={awards}
         />
       </div>
     </div>

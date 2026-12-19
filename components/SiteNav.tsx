@@ -34,6 +34,7 @@ const navItems: NavItem[] = [
   { href: "/timetable", label: "Timetable" },
   { href: "/games", label: "Games" },
   { href: "/worship", label: "Worship", highlight: true },
+  { href: "/awards", label: "Awards" },
 ];
 
 function isChildActive(children: NavLink[], pathname: string) {

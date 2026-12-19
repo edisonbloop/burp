@@ -15,6 +15,7 @@ import AdminAssessmentResults from "@/components/AdminAssessmentResults";
 import AdminOutreachPanel from "@/components/AdminOutreachPanel";
 import AdminBirthdayPanel from "@/components/AdminBirthdayPanel";
 import AdminThanksgivingPanel from "@/components/AdminThanksgivingPanel";
+import AdminAwardsPanel from "@/components/AdminAwardsPanel";
 import type { Stone } from "@/types/stones";
 import type { LibraryItem } from "@/types/library";
 import type { SharehouseNeed } from "@/types/sharehouse";
@@ -28,6 +29,7 @@ import type { AdminAggregateStats, AdminAssessmentSubmission } from "@/types/adm
 import type { OutreachRound, OutreachIdea, VoteTally } from "@/types/outreach";
 import type { AdminBirthdayCard } from "@/types/birthday";
 import type { AdminThanksgivingRsvp } from "@/types/thanksgiving";
+import type { AdminAwards } from "@/types/awards";
 
 interface Plan {
   id: string;
@@ -76,6 +78,7 @@ interface AdminTabsProps {
   birthdayCards: AdminBirthdayCard[];
   thanksgivingRsvps: AdminThanksgivingRsvp[];
   thanksgivingOpen: boolean;
+  awards: AdminAwards;
 }
 
 const tabs = [
@@ -93,6 +96,7 @@ const tabs = [
   { id: "outreach", label: "Community Outreach" },
   { id: "birthdays", label: "Birthday Cards" },
   { id: "thanksgiving", label: "Thanksgiving" },
+  { id: "awards", label: "BURP Awards" },
 ] as const;
 
 type TabId = (typeof tabs)[number]["id"];
@@ -122,6 +126,7 @@ export default function AdminTabs({
   birthdayCards,
   thanksgivingRsvps,
   thanksgivingOpen,
+  awards,
 }: AdminTabsProps) {
   const [activeTab, setActiveTab] = useState<TabId>("stones");
 
@@ -203,6 +208,7 @@ export default function AdminTabs({
       )}
       {activeTab === "birthdays" && <AdminBirthdayPanel cards={birthdayCards} />}
       {activeTab === "thanksgiving" && <AdminThanksgivingPanel rsvps={thanksgivingRsvps} open={thanksgivingOpen} />}
+      {activeTab === "awards" && <AdminAwardsPanel awards={awards} />}
     </div>
   );
 }
