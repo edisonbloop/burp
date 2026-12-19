@@ -1,11 +1,17 @@
 -- BURP — The BURP Awards 2026 (first anniversary)
 -- Run this in the Supabase SQL Editor (safe to re-run).
 --
--- No sign-in. At /awards people enter their phone number, which is matched
--- (last 9 digits) against people.phone in the CRM roster (everyone not marked
--- inactive). A match gives that browser the person's secret token, which is
--- also in a private link an admin can copy, so each person has one ballot.
--- An admin can reset a token to cut off old links.
+-- Who's voting, at /awards:
+--   1. Signed-in members whose account is linked to their CRM person
+--      (people.linked_user_id) vote straight away.
+--   2. Everyone else enters their phone number, matched (last 9 digits)
+--      against people.phone in the CRM roster (everyone not marked inactive).
+--   3. A number we don't have (or a signed-in member who isn't linked yet)
+--      leaves their name in award_requests. An admin matches it to the right
+--      person, which saves the number to the CRM (and links the account).
+-- A match gives that browser the person's secret token, also in a private
+-- link an admin can copy, so each person has one ballot. An admin can reset
+-- a token to cut off old links.
 --
 -- Each voter makes one pick per award (two people for the pair awards), plus
 -- an optional one-line reason, and can change votes until voting closes. The
@@ -49,6 +55,19 @@ create table if not exists public.award_votes (
 );
 create index if not exists idx_award_votes_category on public.award_votes (category);
 alter table public.award_votes enable row level security;
+
+-- People we couldn't recognise, waiting for an admin to say who they are.
+-- One request per phone number (or per site account, when signed in).
+create table if not exists public.award_requests (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,             -- what they typed, e.g. "Caleb Mensah"
+  phone text,                     -- as they typed it
+  phone_key text unique,          -- last 9 digits, for matching
+  user_id uuid unique references auth.users(id) on delete cascade, -- when signed in
+  created_at timestamptz not null default now(),
+  constraint award_requests_has_contact check (phone_key is not null or user_id is not null)
+);
+alter table public.award_requests enable row level security;
 
 -- One row of settings: whether voting is open.
 create table if not exists public.award_settings (

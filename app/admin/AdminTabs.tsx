@@ -143,6 +143,7 @@ export default function AdminTabs({
     if (id === "bulletin") return pendingBulletin;
     if (id === "attributes") return pendingAttributes;
     if (id === "birthdays") return birthdayCards.reduce((n, c) => n + c.waiting_count, 0);
+    if (id === "awards") return awards.requests.length;
     return 0;
   };
 

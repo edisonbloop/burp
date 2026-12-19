@@ -95,13 +95,22 @@ export interface MyAwardVote {
 }
 
 export type AwardBallot =
-  /** No valid voter token in this browser: enter your phone number first. */
-  | { state: "choose"; open: boolean }
+  /** Not recognised yet: sign in, or enter a phone number. */
+  | {
+      state: "choose";
+      open: boolean;
+      /** Signed in, but the account isn't linked to anyone in the roster yet. */
+      signedIn: boolean;
+      /** They've already left their name for an admin to match. */
+      waiting: boolean;
+    }
   | {
       state: "ready";
       open: boolean;
-      /** Last two digits of the voter's number, to confirm it's them without showing their roster name. */
-      phoneEnding: string;
+      /** Set when recognised by sign-in: keep it so votes can be saved. */
+      token?: string;
+      /** How they were recognised, e.g. "the number ending ••34" — never their roster name. */
+      identity: string;
       /** Everyone you can vote for (never yourself). */
       nominees: AwardNominee[];
       votes: Record<string, MyAwardVote>;
@@ -131,9 +140,23 @@ export interface AdminAwardVoter {
   voted: number;
 }
 
+/** Someone we didn't recognise, waiting for an admin to say who they are. */
+export interface AdminAwardRequest {
+  id: string;
+  /** What they typed. */
+  name: string;
+  phone: string | null;
+  /** They asked while signed in: matching also links their account. */
+  signedIn: boolean;
+  created_at: string;
+  /** Roster people whose names look similar, best first. */
+  suggestions: string[];
+}
+
 export interface AdminAwards {
   open: boolean;
   voterCount: number;
   results: AwardResult[];
   people: AdminAwardVoter[];
+  requests: AdminAwardRequest[];
 }

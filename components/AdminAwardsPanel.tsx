@@ -3,8 +3,15 @@
 import Link from "next/link";
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { adminGetAwardLink, adminResetAwardVoter, adminSetAwardVotingOpen, adminSetPersonPhone } from "@/lib/awards-actions";
-import { AWARD_BY_SLUG, AWARD_CATEGORIES, type AdminAwards, type AdminAwardVoter } from "@/types/awards";
+import {
+  adminDismissAwardRequest,
+  adminGetAwardLink,
+  adminMatchAwardRequest,
+  adminResetAwardVoter,
+  adminSetAwardVotingOpen,
+  adminSetPersonPhone,
+} from "@/lib/awards-actions";
+import { AWARD_BY_SLUG, AWARD_CATEGORIES, type AdminAwardRequest, type AdminAwards, type AdminAwardVoter } from "@/types/awards";
 
 const accent = { fontFamily: "var(--font-accent)" };
 const display = { fontFamily: "var(--font-display)" };
@@ -23,6 +30,28 @@ export default function AdminAwardsPanel({ awards }: { awards: AdminAwards }) {
   const [savedPhone, setSavedPhone] = useState<string | null>(null);
 
   const noPhone = awards.people.filter((p) => !p.phone).length;
+  const nameOf = new Map(awards.people.map((p) => [p.id, p.name]));
+
+  function match(r: AdminAwardRequest, personId: string) {
+    const who = nameOf.get(personId);
+    if (!personId || !confirm(`Match “${r.name}” to ${who}?${r.phone ? ` Their number will be saved to ${who}'s CRM record.` : ""}${r.signedIn ? " Their site account will be linked too." : ""}`)) return;
+    setError("");
+    start(async () => {
+      const res = await adminMatchAwardRequest(r.id, personId);
+      if (res.error) setError(`${r.name}: ${res.error}`);
+      else router.refresh();
+    });
+  }
+
+  function dismiss(r: AdminAwardRequest) {
+    if (!confirm(`Dismiss “${r.name}”? They'll be asked for their number again next time.`)) return;
+    setError("");
+    start(async () => {
+      const res = await adminDismissAwardRequest(r.id);
+      if (res.error) setError(res.error);
+      else router.refresh();
+    });
+  }
   const shown = missingOnly ? awards.people.filter((p) => !p.phone) : awards.people;
 
   function savePhone(p: AdminAwardVoter) {
@@ -121,11 +150,68 @@ export default function AdminAwardsPanel({ awards }: { awards: AdminAwards }) {
       {error && <p className="text-sm text-red-700">{error}</p>}
 
       <p className="text-sm text-stone-mid">
-        Everyone in People (CRM) who isn&rsquo;t marked Inactive can vote and be voted for — no sign-in. People start voting by
-        entering their phone number, so each person needs a number saved (it&rsquo;s saved to their CRM record). For anyone
-        without one you can copy their private link instead. Results here are for admins only — keep them off the projector
+        Everyone in People (CRM) who isn&rsquo;t marked Inactive can vote and be voted for. Signed-in members linked to their
+        CRM record go straight in; everyone else enters their phone number. If we don&rsquo;t recognise someone they leave
+        their name, and it shows up below for you to match. You can also type numbers in yourself, or copy someone&rsquo;s
+        private link. Results here are for admins only — keep them off the projector
         until the reveal.
       </p>
+
+      {awards.requests.length > 0 && (
+        <section className="rounded-2xl border-2 border-amber-300 bg-amber-50/60 p-5 space-y-4">
+          <header>
+            <h3 className="font-bold text-ink text-lg" style={display}>
+              Waiting to be matched <span className="text-amber-700">({awards.requests.length})</span>
+            </h3>
+            <p className="text-xs text-stone-mid">
+              We didn&rsquo;t recognise these people. Tap who each one is — their number is saved to that person (and their
+              account linked, if they were signed in), and they can vote next time they open the page.
+            </p>
+          </header>
+          <ul className="space-y-3">
+            {awards.requests.map((r) => (
+              <li key={r.id} className="rounded-xl bg-white border border-stone-edge p-4">
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 mb-3">
+                  <span className="font-semibold text-ink">“{r.name}”</span>
+                  {r.phone && <span className="text-sm text-stone-mid tabular-nums">{r.phone}</span>}
+                  {r.signedIn && <span className="text-[11px] rounded-full bg-green-50 text-green-700 px-2 py-0.5">Signed in</span>}
+                  <span className="text-[11px] text-stone-light">{new Date(r.created_at).toLocaleString()}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {r.suggestions.map((id) => (
+                    <button
+                      key={id}
+                      onClick={() => match(r, id)}
+                      disabled={pending}
+                      className="px-3 py-1.5 rounded-full border border-gold-soft bg-gold-wash text-sm text-ink hover:bg-gold-soft disabled:opacity-50"
+                    >
+                      {nameOf.get(id)}
+                    </button>
+                  ))}
+                  <select
+                    value=""
+                    onChange={(e) => match(r, e.target.value)}
+                    disabled={pending}
+                    className="px-3 py-1.5 rounded-full border border-stone-edge bg-white text-sm text-stone-mid"
+                    aria-label={`Pick who “${r.name}” is`}
+                  >
+                    <option value="">{r.suggestions.length ? "Someone else…" : "Pick who this is…"}</option>
+                    {awards.people.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                        {p.phone ? " (has a number)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                  <button onClick={() => dismiss(r)} disabled={pending} className="ml-auto text-xs text-stone-light hover:text-red-700">
+                    Dismiss
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <section className="rounded-2xl border border-stone-edge bg-white">
         <button onClick={() => setShowVoters((v) => !v)} className="w-full flex items-center justify-between px-5 py-4 text-left">

@@ -1,7 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
-import { castAwardVote, clearAwardVote, getAwardBallot, startAwardBallotByPhone } from "@/lib/awards-actions";
+import Link from "next/link";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { getSupabaseBrowserClient } from "@/lib/supabase-client";
+import {
+  castAwardVote,
+  clearAwardVote,
+  getAwardBallot,
+  requestAwardMatch,
+  startAwardBallotByPhone,
+} from "@/lib/awards-actions";
 import {
   AWARD_CATEGORIES,
   AWARD_REASON_MAX,
@@ -15,58 +23,94 @@ const accent = { fontFamily: "var(--font-accent)" };
 const display = { fontFamily: "var(--font-display)" };
 const TOTAL = AWARD_CATEGORIES.length;
 const STORE = "burp_awards_voter";
+/** A number we didn't know yet, kept so we can let them in once an admin adds it. */
+const PENDING = "burp_awards_pending_phone";
 
-function readToken(): string | null {
+function read(key: string): string | null {
   try {
-    return localStorage.getItem(STORE);
+    return localStorage.getItem(key);
   } catch {
     return null;
   }
 }
-function writeToken(token: string | null) {
+function write(key: string, value: string | null) {
   try {
-    if (token) localStorage.setItem(STORE, token);
-    else localStorage.removeItem(STORE);
+    if (value) localStorage.setItem(key, value);
+    else localStorage.removeItem(key);
   } catch {
     /* storage blocked — the ballot still works for this visit */
   }
 }
 
+async function accessToken() {
+  try {
+    const { data } = await getSupabaseBrowserClient().auth.getSession();
+    return data.session?.access_token ?? null;
+  } catch {
+    return null;
+  }
+}
+
 type Ready = Extract<AwardBallot, { state: "ready" }>;
+type Choose = Extract<AwardBallot, { state: "choose" }>;
+
+/**
+ * Work out who's here, in order: this device's saved ballot, a signed-in
+ * account linked to someone, then a number they left earlier that an admin
+ * has since added. Returns the ballot and the token to vote with.
+ */
+async function recognise(saved: string | null): Promise<{ ballot: AwardBallot; token: string | null }> {
+  let ballot = await getAwardBallot(saved, await accessToken());
+  if (ballot.state === "ready") {
+    const token = ballot.token ?? saved;
+    if (ballot.token) write(STORE, ballot.token);
+    return { ballot, token };
+  }
+  if (saved) write(STORE, null); // an admin reset it
+
+  const pending = read(PENDING);
+  if (pending) {
+    const res = await startAwardBallotByPhone(pending);
+    if (res.token) {
+      write(STORE, res.token);
+      write(PENDING, null);
+      ballot = await getAwardBallot(res.token, null);
+      if (ballot.state === "ready") return { ballot, token: res.token };
+    } else if (res.notFound && !res.waiting) {
+      write(PENDING, null); // an admin dismissed it: start again
+    }
+  }
+  return { ballot, token: null };
+}
 
 export default function BallotClient() {
   const [ballot, setBallot] = useState<AwardBallot | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
-  const load = useCallback(
-    (t: string | null) =>
-      getAwardBallot(t)
-        .then((b) => {
-          // A stored token that no longer works (an admin reset the name) is dropped.
-          if (b.state === "choose" && t) writeToken(null);
-          setToken(b.state === "ready" ? t : null);
-          setBallot(b);
-        })
-        .catch(() => setFailed(true)),
-    []
-  );
+  function show(r: { ballot: AwardBallot; token: string | null }) {
+    setBallot(r.ballot);
+    setToken(r.token);
+  }
+
+  function reload(saved: string | null) {
+    setBallot(null);
+    recognise(saved)
+      .then(show)
+      .catch(() => setFailed(true));
+  }
 
   useEffect(() => {
     // A private link (?me=…) from an admin moves someone's ballot to this device.
     const url = new URL(window.location.href);
     const fromLink = url.searchParams.get("me");
     if (fromLink) {
-      writeToken(fromLink);
+      write(STORE, fromLink);
       url.searchParams.delete("me");
       window.history.replaceState(null, "", url.pathname + url.search + url.hash);
     }
-    getAwardBallot(fromLink ?? readToken())
-      .then((b) => {
-        if (b.state === "choose") writeToken(null);
-        setToken(b.state === "ready" ? fromLink ?? readToken() : null);
-        setBallot(b);
-      })
+    recognise(fromLink ?? read(STORE))
+      .then(show)
       .catch(() => setFailed(true));
   }, []);
 
@@ -77,13 +121,14 @@ export default function BallotClient() {
 
   if (ballot.state === "choose") {
     return (
-      <PhoneEntry
-        open={ballot.open}
-        onClaimed={(t) => {
-          writeToken(t);
-          setBallot(null);
-          load(t);
+      <Welcome
+        ballot={ballot}
+        onRecognised={(t) => {
+          write(STORE, t);
+          write(PENDING, null);
+          reload(t);
         }}
+        onCheckAgain={() => reload(null)}
       />
     );
   }
@@ -93,32 +138,55 @@ export default function BallotClient() {
       initial={ballot}
       token={token}
       onSwitch={() => {
-        writeToken(null);
-        setBallot(null);
-        load(null);
+        write(STORE, null);
+        write(PENDING, null);
+        reload(null);
       }}
     />
   );
 }
 
-function PhoneEntry({ open, onClaimed }: { open: boolean; onClaimed: (token: string) => void }) {
+const card = "bg-white border border-stone-edge rounded-[2rem] shadow-sm overflow-hidden animate-[fadeUp_.35s_ease-out]";
+const field =
+  "w-full rounded-full border border-stone-edge bg-parchment-soft px-6 py-4 text-lg text-center tracking-wide text-ink placeholder:text-stone-light focus:outline-none focus:border-gold focus:bg-white";
+const primary =
+  "w-full px-10 py-4 rounded-full bg-ink text-vellum text-xs font-bold uppercase tracking-[0.25em] hover:bg-stone transition-colors disabled:opacity-40";
+
+function CardHeader({ kicker, title, children }: { kicker: string; title: string; children?: React.ReactNode }) {
+  return (
+    <header className="px-6 sm:px-10 pt-8 sm:pt-10 pb-6 text-center border-b border-parchment-deep bg-gradient-to-b from-gold-wash/60 to-transparent">
+      <p className="text-[10px] font-bold tracking-[0.3em] uppercase text-gold-deep mb-3" style={accent}>
+        {kicker}
+      </p>
+      <h2 className="text-3xl sm:text-4xl font-bold text-ink mb-2" style={display}>
+        {title}
+      </h2>
+      {children && <div className="text-stone-mid max-w-sm mx-auto">{children}</div>}
+    </header>
+  );
+}
+
+/** Not recognised yet: sign in (recommended), or phone number, or leave your name. */
+function Welcome({
+  ballot,
+  onRecognised,
+  onCheckAgain,
+}: {
+  ballot: Choose;
+  onRecognised: (token: string) => void;
+  onCheckAgain: () => void;
+}) {
+  const [step, setStep] = useState<"start" | "name" | "waiting">(() =>
+    ballot.waiting || read(PENDING) ? "waiting" : "start"
+  );
   const [phone, setPhone] = useState("");
+  const [name, setName] = useState("");
   const [error, setError] = useState("");
   const [pending, start] = useTransition();
 
-  function submit(e: React.FormEvent) {
-    e.preventDefault();
-    setError("");
-    start(async () => {
-      const res = await startAwardBallotByPhone(phone);
-      if (res.token) onClaimed(res.token);
-      else setError(res.error ?? "Something went wrong.");
-    });
-  }
-
-  if (!open) {
+  if (!ballot.open) {
     return (
-      <div className="text-center bg-white/70 border border-stone-edge rounded-[2rem] p-8 sm:p-12 shadow-sm">
+      <div className={`${card} text-center p-8 sm:p-12`}>
         <h2 className="text-3xl sm:text-4xl font-bold text-ink mb-3" style={display}>
           Voting has closed
         </h2>
@@ -127,48 +195,186 @@ function PhoneEntry({ open, onClaimed }: { open: boolean; onClaimed: (token: str
     );
   }
 
-  return (
-    <form onSubmit={submit} className="bg-white border border-stone-edge rounded-[2rem] shadow-sm overflow-hidden">
-      <header className="px-6 sm:px-10 pt-8 sm:pt-10 pb-6 text-center border-b border-parchment-deep bg-gradient-to-b from-gold-wash/60 to-transparent">
-        <p className="text-[10px] font-bold tracking-[0.3em] uppercase text-gold-deep mb-3" style={accent}>
-          Before you vote
-        </p>
-        <h2 className="text-3xl sm:text-4xl font-bold text-ink mb-2" style={display}>
-          What&rsquo;s your phone number?
-        </h2>
-        <p className="text-stone-mid max-w-sm mx-auto">
-          The one you use for WhatsApp. It&rsquo;s only used to recognise you — nobody sees how you vote.
-        </p>
-      </header>
-      <div className="px-6 sm:px-10 py-8 space-y-4 max-w-md mx-auto">
-        <input
-          type="tel"
-          inputMode="tel"
-          autoComplete="tel"
-          value={phone}
-          onChange={(e) => setPhone(e.target.value)}
-          placeholder="e.g. 07700 900123"
-          autoFocus
-          className="w-full rounded-full border border-stone-edge bg-parchment-soft px-6 py-4 text-lg text-center tracking-wide text-ink placeholder:text-stone-light focus:outline-none focus:border-gold focus:bg-white"
-        />
-        {error && <p className="text-sm text-danger-earthen text-center">{error}</p>}
-        <button
-          type="submit"
-          disabled={pending || phone.replace(/\D/g, "").length < 9}
-          className="w-full px-10 py-4 rounded-full bg-ink text-vellum text-xs font-bold uppercase tracking-[0.25em] hover:bg-stone transition-colors disabled:opacity-40"
-          style={accent}
-        >
-          {pending ? "Checking…" : "Start voting"}
-        </button>
-        <p className="text-xs text-stone-light text-center">
-          With or without the country code is fine. If it isn&rsquo;t recognised, ask one of the admins.
-        </p>
+  function tryPhone(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    start(async () => {
+      const res = await startAwardBallotByPhone(phone);
+      if (res.token) return onRecognised(res.token);
+      if (res.notFound) {
+        if (res.waiting) {
+          write(PENDING, phone);
+          return setStep("waiting");
+        }
+        return setStep("name");
+      }
+      setError(res.error ?? "Something went wrong.");
+    });
+  }
+
+  function sendName(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    start(async () => {
+      const signedInOnly = ballot.signedIn && step === "start";
+      const res = await requestAwardMatch({
+        name,
+        phone: signedInOnly ? null : phone,
+        accessToken: await accessToken(),
+      });
+      if (res.error) return setError(res.error);
+      if (!signedInOnly) write(PENDING, phone);
+      setStep("waiting");
+    });
+  }
+
+  if (step === "waiting") {
+    return (
+      <div className={card}>
+        <CardHeader kicker="Almost there" title="Thanks — we’ll confirm it’s you">
+          An admin will match you up shortly. Come back to this page later: this phone or browser will remember you, and
+          you&rsquo;ll go straight to your ballot.
+        </CardHeader>
+        <div className="px-6 sm:px-10 py-8 space-y-4 max-w-md mx-auto text-center">
+          <button type="button" onClick={onCheckAgain} className={primary} style={accent}>
+            Check again
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              write(PENDING, null);
+              setPhone("");
+              setStep("start");
+            }}
+            className="text-sm text-stone-mid hover:text-ink"
+          >
+            Try a different number
+          </button>
+        </div>
       </div>
+    );
+  }
+
+  if (step === "name") {
+    return (
+      <form onSubmit={sendName} className={card}>
+        <CardHeader kicker="Nearly there" title="What’s your name?">
+          We don&rsquo;t have that number yet. Tell us your name and an admin will match you up.
+        </CardHeader>
+        <div className="px-6 sm:px-10 py-8 space-y-4 max-w-md mx-auto">
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="First and last name"
+            autoComplete="name"
+            autoFocus
+            className={field}
+          />
+          {error && <p className="text-sm text-danger-earthen text-center">{error}</p>}
+          <button type="submit" disabled={pending || name.trim().length < 2} className={primary} style={accent}>
+            {pending ? "Sending…" : "Send"}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setError("");
+              setStep("start");
+            }}
+            className="w-full text-sm text-stone-mid hover:text-ink"
+          >
+            ← Check the number again
+          </button>
+        </div>
+      </form>
+    );
+  }
+
+  const phoneForm = (
+    <form onSubmit={tryPhone} className="space-y-3">
+      <input
+        type="tel"
+        inputMode="tel"
+        autoComplete="tel"
+        value={phone}
+        onChange={(e) => setPhone(e.target.value)}
+        placeholder="Your phone number"
+        aria-label="Your phone number"
+        className={field}
+      />
+      <button type="submit" disabled={pending || phone.replace(/\D/g, "").length < 9} className={primary} style={accent}>
+        {pending ? "Checking…" : "Continue"}
+      </button>
+      <p className="text-xs text-stone-light text-center">The one you use for WhatsApp, with or without the country code.</p>
     </form>
+  );
+
+  if (ballot.signedIn) {
+    // Signed in, but we don't know which member they are yet.
+    return (
+      <div className={card}>
+        <CardHeader kicker="You’re signed in" title="Which member are you?">
+          We haven&rsquo;t matched your account to your name yet. Tell us who you are and an admin will confirm it — after
+          that you&rsquo;ll go straight to your ballot whenever you&rsquo;re signed in.
+        </CardHeader>
+        <div className="px-6 sm:px-10 py-8 space-y-6 max-w-md mx-auto">
+          <form onSubmit={sendName} className="space-y-3">
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="First and last name"
+              autoComplete="name"
+              className={field}
+            />
+            <button type="submit" disabled={pending || name.trim().length < 2} className={primary} style={accent}>
+              {pending ? "Sending…" : "Send my name"}
+            </button>
+          </form>
+          <Divider>or, if we have your number</Divider>
+          {phoneForm}
+          {error && <p className="text-sm text-danger-earthen text-center">{error}</p>}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className={card}>
+      <CardHeader kicker="Before you vote" title="Let’s find you">
+        Nobody sees how you vote — this just makes sure everyone votes once.
+      </CardHeader>
+      <div className="px-6 sm:px-10 py-8 space-y-6 max-w-md mx-auto">
+        <div className="rounded-3xl border border-gold-soft bg-gold-wash/60 p-5 text-center">
+          <p className="text-[10px] font-bold tracking-[0.25em] uppercase text-gold-deep mb-2" style={accent}>
+            Quickest
+          </p>
+          <p className="text-sm text-ink mb-4">Have a BURP account? Sign in and go straight to your ballot.</p>
+          <Link
+            href="/signin?redirect=/awards"
+            className="inline-block w-full px-10 py-4 rounded-full bg-ink text-vellum text-xs font-bold uppercase tracking-[0.25em] hover:bg-stone transition-colors"
+            style={accent}
+          >
+            Sign in to vote
+          </Link>
+        </div>
+        <Divider>or use your phone number</Divider>
+        {phoneForm}
+        {error && <p className="text-sm text-danger-earthen text-center">{error}</p>}
+      </div>
+    </div>
   );
 }
 
-export function Ballot({ initial, token, onSwitch }: { initial: Ready; token: string | null; onSwitch: () => void }) {
+function Divider({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="flex items-center gap-3 text-[11px] uppercase tracking-[0.2em] text-stone-light" style={accent}>
+      <span className="flex-1 h-px bg-stone-edge" />
+      {children}
+      <span className="flex-1 h-px bg-stone-edge" />
+    </div>
+  );
+}
+
+function Ballot({ initial, token, onSwitch }: { initial: Ready; token: string | null; onSwitch: () => void }) {
   const [votes, setVotes] = useState<Record<string, MyAwardVote>>(initial.votes);
   const firstOpen = AWARD_CATEGORIES.findIndex((c) => !initial.votes[c.slug]);
   // Start at the first unvoted award; a finished ballot opens on the summary.
@@ -268,12 +474,13 @@ export function Ballot({ initial, token, onSwitch }: { initial: Ready; token: st
 
       <div className="flex items-center justify-center gap-2 text-sm text-stone-mid">
         <span>
-          Voting with the number ending{" "}
-          <span className="font-semibold text-ink tracking-wider">••{initial.phoneEnding || "??"}</span>
+          Voting as <span className="font-semibold text-ink">{initial.identity}</span>
         </span>
-        <button type="button" onClick={onSwitch} className="text-xs text-stone-light hover:text-ink underline underline-offset-4 ml-1">
-          Not you?
-        </button>
+        {initial.identity !== "your BURP account" && (
+          <button type="button" onClick={onSwitch} className="text-xs text-stone-light hover:text-ink underline underline-offset-4 ml-1">
+            Not you?
+          </button>
+        )}
       </div>
 
       {/* Progress */}
