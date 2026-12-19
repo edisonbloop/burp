@@ -1,13 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
-import { castAwardVote, claimAwardVoter, clearAwardVote, getAwardBallot, releaseAwardVoter } from "@/lib/awards-actions";
+import { castAwardVote, clearAwardVote, getAwardBallot, startAwardBallotByPhone } from "@/lib/awards-actions";
 import {
   AWARD_CATEGORIES,
   AWARD_REASON_MAX,
   type AwardBallot,
   type AwardNominee,
-  type AwardPerson,
   type MyAwardVote,
 } from "@/types/awards";
 import Initials from "./Initials";
@@ -34,7 +33,6 @@ function writeToken(token: string | null) {
 }
 
 type Ready = Extract<AwardBallot, { state: "ready" }>;
-type Choose = Extract<AwardBallot, { state: "choose" }>;
 
 export default function BallotClient() {
   const [ballot, setBallot] = useState<AwardBallot | null>(null);
@@ -79,8 +77,8 @@ export default function BallotClient() {
 
   if (ballot.state === "choose") {
     return (
-      <ChooseName
-        ballot={ballot}
+      <PhoneEntry
+        open={ballot.open}
         onClaimed={(t) => {
           writeToken(t);
           setBallot(null);
@@ -92,7 +90,6 @@ export default function BallotClient() {
 
   return (
     <Ballot
-      key={ballot.me.id}
       initial={ballot}
       token={token}
       onSwitch={() => {
@@ -104,25 +101,22 @@ export default function BallotClient() {
   );
 }
 
-function ChooseName({ ballot, onClaimed }: { ballot: Choose; onClaimed: (token: string) => void }) {
-  const [query, setQuery] = useState("");
-  const [picked, setPicked] = useState<AwardPerson | null>(null);
+function PhoneEntry({ open, onClaimed }: { open: boolean; onClaimed: (token: string) => void }) {
+  const [phone, setPhone] = useState("");
   const [error, setError] = useState("");
   const [pending, start] = useTransition();
 
-  const filtered = ballot.people.filter((p) => p.name.toLowerCase().includes(query.trim().toLowerCase()));
-
-  function confirm() {
-    if (!picked) return;
+  function submit(e: React.FormEvent) {
+    e.preventDefault();
     setError("");
     start(async () => {
-      const res = await claimAwardVoter(picked.id);
+      const res = await startAwardBallotByPhone(phone);
       if (res.token) onClaimed(res.token);
       else setError(res.error ?? "Something went wrong.");
     });
   }
 
-  if (!ballot.open) {
+  if (!open) {
     return (
       <div className="text-center bg-white/70 border border-stone-edge rounded-[2rem] p-8 sm:p-12 shadow-sm">
         <h2 className="text-3xl sm:text-4xl font-bold text-ink mb-3" style={display}>
@@ -133,97 +127,44 @@ function ChooseName({ ballot, onClaimed }: { ballot: Choose; onClaimed: (token: 
     );
   }
 
-  if (picked) {
-    return (
-      <div className="text-center bg-white border border-stone-edge rounded-[2rem] p-8 sm:p-12 shadow-sm animate-[fadeUp_.35s_ease-out]">
-        <div className="flex justify-center mb-5">
-          <span className="rounded-full p-1 bg-gradient-to-b from-gold-glow to-gold-deep">
-            <Initials name={picked.name} size="xl" />
-          </span>
-        </div>
-        <p className="text-[10px] font-bold tracking-[0.3em] uppercase text-gold-deep mb-2" style={accent}>
-          Voting as
-        </p>
-        <h2 className="text-3xl sm:text-4xl font-bold text-ink mb-3" style={display}>
-          {picked.name}
-        </h2>
-        <p className="text-sm text-stone-mid max-w-sm mx-auto mb-8">
-          Your name is locked to this phone or browser once you start, so please make sure it&rsquo;s really you.
-        </p>
-        {error && <p className="text-sm text-danger-earthen mb-5 max-w-sm mx-auto">{error}</p>}
-        <div className="flex flex-col sm:flex-row gap-3 justify-center">
-          <button
-            onClick={confirm}
-            disabled={pending}
-            className="px-10 py-4 rounded-full bg-ink text-vellum text-xs font-bold uppercase tracking-[0.25em] hover:bg-stone transition-colors disabled:opacity-50"
-            style={accent}
-          >
-            {pending ? "Starting…" : "Yes, that’s me"}
-          </button>
-          <button
-            onClick={() => {
-              setPicked(null);
-              setError("");
-            }}
-            className="px-6 py-4 text-sm text-stone-mid hover:text-ink"
-          >
-            ← Pick another name
-          </button>
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <div className="bg-white border border-stone-edge rounded-[2rem] shadow-sm overflow-hidden">
+    <form onSubmit={submit} className="bg-white border border-stone-edge rounded-[2rem] shadow-sm overflow-hidden">
       <header className="px-6 sm:px-10 pt-8 sm:pt-10 pb-6 text-center border-b border-parchment-deep bg-gradient-to-b from-gold-wash/60 to-transparent">
         <p className="text-[10px] font-bold tracking-[0.3em] uppercase text-gold-deep mb-3" style={accent}>
           Before you vote
         </p>
         <h2 className="text-3xl sm:text-4xl font-bold text-ink mb-2" style={display}>
-          Who are you?
+          What&rsquo;s your phone number?
         </h2>
-        <p className="text-stone-mid max-w-sm mx-auto">Find your name. Nobody else sees how you vote, and you won&rsquo;t be on your own ballot.</p>
+        <p className="text-stone-mid max-w-sm mx-auto">
+          The one you use for WhatsApp. It&rsquo;s only used to recognise you — nobody sees how you vote.
+        </p>
       </header>
-      <div className="px-5 sm:px-10 py-6 space-y-4">
+      <div className="px-6 sm:px-10 py-8 space-y-4 max-w-md mx-auto">
         <input
-          type="search"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Start typing your name…"
+          type="tel"
+          inputMode="tel"
+          autoComplete="tel"
+          value={phone}
+          onChange={(e) => setPhone(e.target.value)}
+          placeholder="e.g. 07700 900123"
           autoFocus
-          className="w-full rounded-full border border-stone-edge bg-parchment-soft px-5 py-3 text-sm text-ink placeholder:text-stone-light focus:outline-none focus:border-gold focus:bg-white"
+          className="w-full rounded-full border border-stone-edge bg-parchment-soft px-6 py-4 text-lg text-center tracking-wide text-ink placeholder:text-stone-light focus:outline-none focus:border-gold focus:bg-white"
         />
-        {ballot.people.length === 0 ? (
-          <p className="text-center text-stone-mid py-8">The list of names isn&rsquo;t ready yet — check back soon.</p>
-        ) : (
-          <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:max-h-[28rem] sm:overflow-y-auto sm:pr-1 sm:-mr-1">
-            {filtered.map((p) => (
-              <li key={p.id}>
-                <button
-                  type="button"
-                  onClick={() => setPicked(p)}
-                  disabled={p.taken}
-                  className="w-full flex items-center gap-3 rounded-2xl border border-stone-edge bg-white px-3 py-2.5 text-left transition-all hover:border-gold-soft hover:bg-parchment-soft disabled:opacity-45 disabled:hover:bg-white disabled:hover:border-stone-edge"
-                >
-                  <Initials name={p.name} />
-                  <span className="flex-1 truncate text-sm text-ink">{p.name}</span>
-                  {p.taken && <span className="text-[11px] text-stone-light">Already voting</span>}
-                </button>
-              </li>
-            ))}
-            {filtered.length === 0 && (
-              <li className="col-span-full text-center text-sm text-stone-light py-6">
-                No one matches “{query}”. If you&rsquo;re not on the list, ask an admin to add you.
-              </li>
-            )}
-          </ul>
-        )}
-        <p className="text-xs text-stone-light text-center pt-2">
-          Name already taken, or you started on another device? Ask an admin for your private voting link.
+        {error && <p className="text-sm text-danger-earthen text-center">{error}</p>}
+        <button
+          type="submit"
+          disabled={pending || phone.replace(/\D/g, "").length < 9}
+          className="w-full px-10 py-4 rounded-full bg-ink text-vellum text-xs font-bold uppercase tracking-[0.25em] hover:bg-stone transition-colors disabled:opacity-40"
+          style={accent}
+        >
+          {pending ? "Checking…" : "Start voting"}
+        </button>
+        <p className="text-xs text-stone-light text-center">
+          With or without the country code is fine. If it isn&rsquo;t recognised, ask one of the admins.
         </p>
       </div>
-    </div>
+    </form>
   );
 }
 
@@ -242,19 +183,6 @@ export function Ballot({ initial, token, onSwitch }: { initial: Ready; token: st
   const [error, setError] = useState("");
   const [pending, start] = useTransition();
   const topRef = useRef<HTMLDivElement>(null);
-
-  function notMe() {
-    const n = Object.keys(votes).length;
-    const msg = n
-      ? `Switch names? The ${n} vote${n === 1 ? "" : "s"} you've made as ${initial.me.name} will be deleted and the name freed up.`
-      : `Switch names? ${initial.me.name} will be freed up for the right person.`;
-    if (!confirm(msg)) return;
-    start(async () => {
-      const res = await releaseAwardVoter(token);
-      if (res.error) setError(res.error);
-      else onSwitch();
-    });
-  }
 
   const open = initial.open;
   const award = AWARD_CATEGORIES[index];
@@ -339,15 +267,13 @@ export function Ballot({ initial, token, onSwitch }: { initial: Ready; token: st
       )}
 
       <div className="flex items-center justify-center gap-2 text-sm text-stone-mid">
-        <Initials name={initial.me.name} size="sm" />
         <span>
-          Voting as <span className="font-semibold text-ink">{initial.me.name}</span>
+          Voting with the number ending{" "}
+          <span className="font-semibold text-ink tracking-wider">••{initial.phoneEnding || "??"}</span>
         </span>
-        {open && (
-          <button type="button" onClick={notMe} disabled={pending} className="text-xs text-stone-light hover:text-ink underline underline-offset-4 ml-1">
-            Not you?
-          </button>
-        )}
+        <button type="button" onClick={onSwitch} className="text-xs text-stone-light hover:text-ink underline underline-offset-4 ml-1">
+          Not you?
+        </button>
       </div>
 
       {/* Progress */}

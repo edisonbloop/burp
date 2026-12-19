@@ -1,11 +1,11 @@
 -- BURP — The BURP Awards 2026 (first anniversary)
 -- Run this in the Supabase SQL Editor (safe to re-run).
 --
--- No sign-in. At /awards people pick their own name from the CRM roster
--- (everyone not marked inactive). The first device to pick a name gets a
--- secret token for it, kept in that browser (and in a link an admin can copy),
--- so each person votes once and nobody else can use their name afterwards.
--- An admin can reset a name if someone picked the wrong one.
+-- No sign-in. At /awards people enter their phone number, which is matched
+-- (last 9 digits) against people.phone in the CRM roster (everyone not marked
+-- inactive). A match gives that browser the person's secret token, which is
+-- also in a private link an admin can copy, so each person has one ballot.
+-- An admin can reset a token to cut off old links.
 --
 -- Each voter makes one pick per award (two people for the pair awards), plus
 -- an optional one-line reason, and can change votes until voting closes. The

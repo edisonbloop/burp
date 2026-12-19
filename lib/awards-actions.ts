@@ -17,10 +17,12 @@ import {
 } from "@/types/awards";
 
 /**
- * The BURP Awards 2026 — no sign-in. People pick their own name from the CRM
- * roster (everyone not marked inactive). The first device to pick a name gets
- * a secret token for it, so each person votes once and nobody else can use
- * their name afterwards; an admin can reset a name picked by mistake.
+ * The BURP Awards 2026 — no sign-in. People identify themselves with their
+ * phone number, matched against the CRM roster (everyone not marked inactive),
+ * so nobody has to find themselves under the roster's internal names. A match
+ * gives that browser the person's secret voter token (the same token on every
+ * device, so they can switch phones). An admin can also send someone a private
+ * link carrying the token, or reset it to cut off old links.
  *
  * Each voter makes one pick per award (a pair for the pair awards) and can
  * change their mind until voting closes. They never see themselves on the
@@ -43,9 +45,33 @@ async function votingOpen(): Promise<boolean> {
 }
 
 /** Everyone who can vote and be voted for: the roster minus inactive people. */
-async function roster(): Promise<AwardNominee[]> {
-  const { data } = await getSupabase().from("people").select("id, full_name").neq("status", "inactive").order("full_name");
-  return (data ?? []).map((p) => ({ id: p.id, name: p.full_name }));
+async function roster(): Promise<(AwardNominee & { phone: string | null })[]> {
+  const { data } = await getSupabase().from("people").select("id, full_name, phone").neq("status", "inactive").order("full_name");
+  return (data ?? []).map((p) => ({ id: p.id, name: p.full_name, phone: p.phone }));
+}
+
+/**
+ * The last 9 digits of a phone number, or null if it's too short. Comparing
+ * these ignores how the number was written: "+44 7700 900123", "07700900123"
+ * and "447700900123" all match.
+ */
+function phoneKey(raw: string | null | undefined): string | null {
+  const digits = (raw ?? "").replace(/\D/g, "");
+  return digits.length >= 9 ? digits.slice(-9) : null;
+}
+
+const phoneEnding = (raw: string | null) => (raw ?? "").replace(/\D/g, "").slice(-2);
+
+async function tokenFor(personId: string): Promise<string | null> {
+  const supabase = getSupabase();
+  const { data: existing } = await supabase.from(VOTERS).select("token").eq("person_id", personId).maybeSingle();
+  if (existing) return existing.token;
+  const token = makeToken();
+  const { error } = await supabase.from(VOTERS).insert({ person_id: personId, token });
+  if (!error) return token;
+  // Two devices racing: the other insert won, so use its token.
+  const { data: again } = await supabase.from(VOTERS).select("token").eq("person_id", personId).maybeSingle();
+  return again?.token ?? null;
 }
 
 /** The person a voter token belongs to, or null. */
@@ -56,57 +82,40 @@ async function voterFor(token: string | null | undefined): Promise<string | null
 }
 
 export async function getAwardBallot(token: string | null): Promise<AwardBallot> {
-  const supabase = getSupabase();
   const [open, people, me] = await Promise.all([votingOpen(), roster(), voterFor(token)]);
   const self = me ? people.find((p) => p.id === me) : undefined;
+  if (!self) return { state: "choose", open };
 
-  if (!self) {
-    const { data: claimed } = await supabase.from(VOTERS).select("person_id");
-    const taken = new Set((claimed ?? []).map((c) => c.person_id));
-    return { state: "choose", open, people: people.map((p) => ({ ...p, taken: taken.has(p.id) })) };
-  }
-
-  const { data: mine } = await supabase.from(VOTES).select("category, nominee_id, partner_id, reason").eq("voter_person_id", self.id);
+  const { data: mine } = await getSupabase().from(VOTES).select("category, nominee_id, partner_id, reason").eq("voter_person_id", self.id);
   const votes: Record<string, MyAwardVote> = {};
   for (const v of mine ?? []) votes[v.category] = { nominee_id: v.nominee_id, partner_id: v.partner_id, reason: v.reason };
 
-  return { state: "ready", open, me: self, nominees: people.filter((p) => p.id !== self.id), votes };
+  return {
+    state: "ready",
+    open,
+    phoneEnding: phoneEnding(self.phone),
+    nominees: people.filter((p) => p.id !== self.id).map(({ id, name }) => ({ id, name })),
+    votes,
+  };
 }
 
-/** Pick your own name. Only works for a name nobody has picked yet. */
-export async function claimAwardVoter(personId: string): Promise<{ token?: string; error?: string }> {
+/** Start (or pick up) your ballot by entering your phone number. */
+export async function startAwardBallotByPhone(phone: string): Promise<{ token?: string; error?: string }> {
   try {
-    if (!UUID.test(personId)) return { error: "Pick your name from the list." };
+    const key = phoneKey(phone);
+    if (!key) return { error: "Enter your full phone number, the one you use for WhatsApp." };
     if (!(await votingOpen())) return { error: "Voting has closed — thank you!" };
-    const person = (await roster()).find((p) => p.id === personId);
-    if (!person) return { error: "That name isn't on the list any more — refresh and try again." };
 
-    const token = makeToken();
-    const { error } = await getSupabase().from(VOTERS).insert({ person_id: personId, token });
-    if (error) {
-      if (error.code === "23505") {
-        return {
-          error: `Someone has already started voting as ${person.name}. If that was you on another phone or browser, carry on there — or ask an admin for your voting link.`,
-        };
-      }
-      return { error: "Couldn't start your ballot. Please try again." };
+    const matches = (await roster()).filter((p) => phoneKey(p.phone) === key);
+    if (matches.length === 0) {
+      return { error: "We couldn't find that number. Try it another way (with or without the country code), or ask an admin to add it." };
     }
-    return { token };
+    if (matches.length > 1) return { error: "That number is saved for more than one person — please ask an admin to sort it out." };
+
+    const token = await tokenFor(matches[0].id);
+    return token ? { token } : { error: "Couldn't start your ballot. Please try again." };
   } catch {
     return { error: "Couldn't start your ballot. Please try again." };
-  }
-}
-
-/** "Not me": give a name back, deleting its votes. Needs that name's token. */
-export async function releaseAwardVoter(token: string | null): Promise<{ error?: string }> {
-  try {
-    if (!(await votingOpen())) return { error: "Voting has closed." };
-    const voter = await voterFor(token);
-    if (!voter) return {};
-    const { error } = await getSupabase().from(VOTERS).delete().eq("person_id", voter).eq("token", token!);
-    return error ? { error: "Couldn't switch names. Please try again." } : {};
-  } catch {
-    return { error: "Couldn't switch names. Please try again." };
   }
 }
 
@@ -116,7 +125,7 @@ export async function castAwardVote(
 ): Promise<{ error?: string }> {
   try {
     const voter = await voterFor(token);
-    if (!voter) return { error: "Your ballot link isn't valid any more — refresh the page and pick your name again." };
+    if (!voter) return { error: "Your ballot link isn't valid any more — refresh the page and enter your number again." };
 
     const award = AWARD_BY_SLUG.get(input.category);
     if (!award) return { error: "That award doesn't exist." };
@@ -192,7 +201,7 @@ async function tally(): Promise<Omit<AdminAwards, "open">> {
   return {
     voterCount: countOf.size,
     results,
-    people: active.map((p) => ({ ...p, token: tokenOf.get(p.id) ?? null, voted: countOf.get(p.id) ?? 0 })),
+    people: active.map((p) => ({ id: p.id, name: p.name, phone: p.phone, token: tokenOf.get(p.id) ?? null, voted: countOf.get(p.id) ?? 0 })),
   };
 }
 
@@ -218,17 +227,33 @@ export async function adminSetAwardVotingOpen(open: boolean): Promise<{ error?: 
 export async function adminGetAwardLink(personId: string): Promise<{ token?: string; error?: string }> {
   await requireAdminSession();
   if (!UUID.test(personId)) return { error: "Unknown person." };
-  const supabase = getSupabase();
-  const { data: existing } = await supabase.from(VOTERS).select("token").eq("person_id", personId).maybeSingle();
-  if (existing) return { token: existing.token };
-  const token = makeToken();
-  const { error } = await supabase.from(VOTERS).insert({ person_id: personId, token });
-  if (error) return { error: "Couldn't make a link for them." };
+  const token = await tokenFor(personId);
+  if (!token) return { error: "Couldn't make a link for them." };
   revalidatePath("/admin");
   return { token };
 }
 
-/** Free up a name picked by mistake. Their votes are deleted with it. */
+/** Save someone's phone number (to the CRM) so they can start voting with it. */
+export async function adminSetPersonPhone(personId: string, phone: string): Promise<{ error?: string }> {
+  await requireAdminSession();
+  if (!UUID.test(personId)) return { error: "Unknown person." };
+  const value = phone.trim().slice(0, 30);
+  const key = phoneKey(value);
+  if (value && !key) return { error: "That number looks too short." };
+
+  const supabase = getSupabase();
+  if (key) {
+    const { data: others } = await supabase.from("people").select("id, full_name, phone").neq("id", personId).not("phone", "is", null);
+    const clash = (others ?? []).find((p) => phoneKey(p.phone) === key);
+    if (clash) return { error: `That number is already saved for ${clash.full_name}.` };
+  }
+  const { error } = await supabase.from("people").update({ phone: value || null, updated_at: new Date().toISOString() }).eq("id", personId);
+  if (error) return { error: "Couldn't save the number." };
+  revalidatePath("/admin");
+  return {};
+}
+
+/** Cut off someone's ballot (and any link sent to them). Their votes are deleted with it. */
 export async function adminResetAwardVoter(personId: string): Promise<{ error?: string }> {
   await requireAdminSession();
   if (!UUID.test(personId)) return { error: "Unknown person." };

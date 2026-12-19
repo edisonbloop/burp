@@ -94,18 +94,14 @@ export interface MyAwardVote {
   reason: string | null;
 }
 
-export interface AwardPerson extends AwardNominee {
-  /** Someone has already picked this name on another device. */
-  taken: boolean;
-}
-
 export type AwardBallot =
-  /** No valid voter token in this browser: pick your name first. */
-  | { state: "choose"; open: boolean; people: AwardPerson[] }
+  /** No valid voter token in this browser: enter your phone number first. */
+  | { state: "choose"; open: boolean }
   | {
       state: "ready";
       open: boolean;
-      me: AwardNominee;
+      /** Last two digits of the voter's number, to confirm it's them without showing their roster name. */
+      phoneEnding: string;
       /** Everyone you can vote for (never yourself). */
       nominees: AwardNominee[];
       votes: Record<string, MyAwardVote>;
@@ -128,7 +124,8 @@ export interface AwardResult {
 export interface AdminAwardVoter {
   id: string;
   name: string;
-  /** Null until they pick their name on the voting page. */
+  phone: string | null;
+  /** Null until they start voting or an admin copies their link. */
   token: string | null;
   /** How many awards they've voted in. */
   voted: number;

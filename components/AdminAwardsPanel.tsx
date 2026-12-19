@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { adminGetAwardLink, adminResetAwardVoter, adminSetAwardVotingOpen } from "@/lib/awards-actions";
+import { adminGetAwardLink, adminResetAwardVoter, adminSetAwardVotingOpen, adminSetPersonPhone } from "@/lib/awards-actions";
 import { AWARD_BY_SLUG, AWARD_CATEGORIES, type AdminAwards, type AdminAwardVoter } from "@/types/awards";
 
 const accent = { fontFamily: "var(--font-accent)" };
@@ -18,6 +18,25 @@ export default function AdminAwardsPanel({ awards }: { awards: AdminAwards }) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [linkCopied, setLinkCopied] = useState<string | null>(null);
   const [showVoters, setShowVoters] = useState(false);
+  const [missingOnly, setMissingOnly] = useState(false);
+  const [phones, setPhones] = useState<Record<string, string>>({});
+  const [savedPhone, setSavedPhone] = useState<string | null>(null);
+
+  const noPhone = awards.people.filter((p) => !p.phone).length;
+  const shown = missingOnly ? awards.people.filter((p) => !p.phone) : awards.people;
+
+  function savePhone(p: AdminAwardVoter) {
+    const value = phones[p.id];
+    if (value === undefined || value.trim() === (p.phone ?? "")) return;
+    setError("");
+    start(async () => {
+      const res = await adminSetPersonPhone(p.id, value);
+      if (res.error) return setError(`${p.name}: ${res.error}`);
+      setSavedPhone(p.id);
+      setTimeout(() => setSavedPhone(null), 1500);
+      router.refresh();
+    });
+  }
 
   function copyPersonLink(p: AdminAwardVoter) {
     setError("");
@@ -102,9 +121,10 @@ export default function AdminAwardsPanel({ awards }: { awards: AdminAwards }) {
       {error && <p className="text-sm text-red-700">{error}</p>}
 
       <p className="text-sm text-stone-mid">
-        Everyone in People (CRM) who isn&rsquo;t marked Inactive can vote and be voted for — no sign-in. People pick their own
-        name on the voting page, which locks it to their device. You can also copy someone&rsquo;s private link and send it to
-        them. Results here are for admins only — keep them off the projector until the reveal.
+        Everyone in People (CRM) who isn&rsquo;t marked Inactive can vote and be voted for — no sign-in. People start voting by
+        entering their phone number, so each person needs a number saved (it&rsquo;s saved to their CRM record). For anyone
+        without one you can copy their private link instead. Results here are for admins only — keep them off the projector
+        until the reveal.
       </p>
 
       <section className="rounded-2xl border border-stone-edge bg-white">
@@ -113,15 +133,36 @@ export default function AdminAwardsPanel({ awards }: { awards: AdminAwards }) {
             Who&rsquo;s voted
             <span className="ml-3 text-sm font-normal text-stone-mid" style={{ fontFamily: "var(--font-sans)" }}>
               {finished} finished · {awards.voterCount} started · {awards.people.length} on the list
+              {noPhone > 0 && <span className="ml-2 text-amber-700 font-semibold">· {noPhone} without a phone number</span>}
             </span>
           </span>
           <span className="text-stone-light">{showVoters ? "▴" : "▾"}</span>
         </button>
         {showVoters && (
-          <ul className="divide-y divide-parchment-deep border-t border-parchment-deep">
-            {awards.people.map((p) => (
+          <div className="border-t border-parchment-deep">
+          <label className="flex items-center gap-2 px-5 py-3 text-xs text-stone-mid bg-parchment-soft">
+            <input type="checkbox" checked={missingOnly} onChange={(e) => setMissingOnly(e.target.checked)} />
+            Only show people without a phone number
+          </label>
+          <ul className="divide-y divide-parchment-deep">
+            {shown.map((p) => (
               <li key={p.id} className="flex flex-wrap items-center gap-3 px-5 py-2.5 text-sm">
                 <span className="flex-1 min-w-40 text-ink">{p.name}</span>
+                <span className="flex items-center gap-1.5">
+                  <input
+                    type="tel"
+                    value={phones[p.id] ?? p.phone ?? ""}
+                    onChange={(e) => setPhones((m) => ({ ...m, [p.id]: e.target.value }))}
+                    onBlur={() => savePhone(p)}
+                    onKeyDown={(e) => e.key === "Enter" && (e.currentTarget as HTMLInputElement).blur()}
+                    placeholder="Add phone number"
+                    aria-label={`Phone number for ${p.name}`}
+                    className={`w-44 rounded-lg border px-2.5 py-1.5 text-xs focus:outline-none focus:border-gold ${
+                      p.phone ? "border-stone-edge bg-white" : "border-amber-300 bg-amber-50"
+                    }`}
+                  />
+                  <span className="w-4 text-xs text-green-700">{savedPhone === p.id ? "✓" : ""}</span>
+                </span>
                 <span
                   className={`text-xs ${
                     p.voted === AWARD_CATEGORIES.length ? "text-green-700 font-semibold" : p.voted ? "text-amber-700" : "text-stone-light"
@@ -132,7 +173,7 @@ export default function AdminAwardsPanel({ awards }: { awards: AdminAwards }) {
                     : p.voted
                       ? `${p.voted} of ${AWARD_CATEGORIES.length}`
                       : p.token
-                        ? "Name picked, no votes yet"
+                        ? "Started, no votes yet"
                         : "Not started"}
                 </span>
                 <button onClick={() => copyPersonLink(p)} disabled={pending} className="text-xs font-semibold text-gold-deep hover:underline disabled:opacity-50">
@@ -145,7 +186,9 @@ export default function AdminAwardsPanel({ awards }: { awards: AdminAwards }) {
                 )}
               </li>
             ))}
+            {shown.length === 0 && <li className="px-5 py-6 text-center text-sm text-stone-light">Everyone has a phone number 🎉</li>}
           </ul>
+          </div>
         )}
       </section>
 
