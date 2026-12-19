@@ -67,7 +67,7 @@ interface AdminTabsProps {
   people: Person[];
   secretSantaRound: SecretSantaRound | null;
   secretSantaMapping: SecretSantaMappingRow[];
-  secretSantaNotPicked: (Person & { canSelfPick: boolean })[];
+  secretSantaNotPicked: Person[];
   secretSantaTotal: number;
   assessmentStats: AdminAggregateStats[];
   assessmentSubmissions: AdminAssessmentSubmission[];

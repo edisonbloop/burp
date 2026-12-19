@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import {
   adminAutoMatchRemaining,
   adminManualAssign,
+  adminResetReveal,
   adminSetRoundActive,
   adminStartRound,
   adminUnassign,
@@ -15,10 +16,14 @@ import type { SecretSantaMappingRow, SecretSantaRound } from "@/types/secretsant
 const accent = { fontFamily: "var(--font-accent)" };
 
 const METHOD_LABELS = {
-  self_pick: "Self-picked",
-  auto_match: "Auto-matched",
-  manual: "Manual",
+  self_pick: "Self-picked · seen",
+  auto_match: "Auto-matched · not seen yet",
+  manual: "Manual · not seen yet",
+  auto_match_seen: "Auto-matched · seen",
+  manual_seen: "Manual · seen",
 } as const;
+
+const SEEN_METHODS = new Set(["self_pick", "auto_match_seen", "manual_seen"]);
 
 export default function AdminSecretSantaPanel({
   round,
@@ -30,7 +35,7 @@ export default function AdminSecretSantaPanel({
   round: SecretSantaRound | null;
   people: Person[];
   mapping: SecretSantaMappingRow[];
-  notPicked: (Person & { canSelfPick: boolean })[];
+  notPicked: Person[];
   totalParticipants: number;
 }) {
   const router = useRouter();
@@ -150,13 +155,6 @@ export default function AdminSecretSantaPanel({
               {notPicked.map((p) => (
                 <div key={p.id} className="flex items-center justify-between gap-2 px-3.5 py-2 rounded-xl border border-stone-edge bg-white text-sm">
                   <span className="font-medium text-ink truncate">{p.full_name}</span>
-                  <span
-                    className={`text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full flex-shrink-0 ${
-                      p.canSelfPick ? "bg-gold-wash text-gold-deep" : "bg-stone-edge/30 text-stone-mid"
-                    }`}
-                  >
-                    {p.canSelfPick ? "Can self-pick" : "Needs manual match"}
-                  </span>
                 </div>
               ))}
             </div>
@@ -216,6 +214,20 @@ export default function AdminSecretSantaPanel({
                       {METHOD_LABELS[m.assigned_method]}
                     </span>
                   </div>
+                  {SEEN_METHODS.has(m.assigned_method) && (
+                    <button
+                      onClick={() =>
+                        act(
+                          () => adminResetReveal(round.id, m.giver_person_id),
+                          () => `${m.giver_name} can now tap their name again to see their match.`
+                        )
+                      }
+                      title="Keep this pairing, but let them reveal it again on a new device"
+                      className="text-[10px] font-bold text-stone-mid hover:underline uppercase tracking-wider flex-shrink-0"
+                    >
+                      Reset
+                    </button>
+                  )}
                   <button
                     onClick={() => act(() => adminUnassign(round.id, m.giver_person_id))}
                     className="text-[10px] font-bold text-red-600 hover:underline uppercase tracking-wider flex-shrink-0"

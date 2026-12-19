@@ -1,15 +1,23 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { cookies } from "next/headers";
 import { requireAdminSession } from "./admin-session";
 import { getSupabase } from "./supabase";
 import type { Person } from "@/types/crm";
+import {
+  CLAIM_COOKIE,
+  CLAIM_MAX_AGE_S,
+  chooseRecipient,
+  createClaimToken,
+  isSeen,
+  readClaimToken,
+} from "./secretsanta-claim";
 import type {
   AssignmentMethod,
-  MyAssignmentStatus,
-  RecipientDetails,
   SecretSantaMappingRow,
   SecretSantaRound,
+  SecretSantaView,
 } from "@/types/secretsanta";
 
 /**
@@ -101,159 +109,183 @@ export async function adminSetRoundActive(
 }
 
 /**
- * Public: What a signed-in participant should see about their own round status.
- * Never reveals the full mapping or who is gifting them — only their own assignment.
+ * Public: What a visitor to /secret-santa sees. If this device has already
+ * revealed a match (signed cookie), show it again; otherwise the list of
+ * names to choose from. Never reveals the mapping or who is gifting whom.
  */
-export async function getMyAssignmentStatus(
-  userId: string | null
-): Promise<MyAssignmentStatus> {
-  if (!userId) return { state: "not_signed_in" };
-
+export async function getSecretSantaView(): Promise<SecretSantaView> {
   let supabase;
   try {
     supabase = getSupabase();
   } catch {
-    return { state: "no_active_round" };
+    return { state: "no_round" };
   }
 
-  const { data: person } = await supabase
-    .from("people")
-    .select("id")
-    .eq("linked_user_id", userId)
-    .maybeSingle();
-
-  if (!person) return { state: "not_in_roster" };
-
   const round = await getLatestRound();
-  if (!round) return { state: "no_active_round" };
+  if (!round) return { state: "no_round" };
 
-  const { data: assignment } = await supabase
-    .from("secret_santa_assignments")
-    .select("recipient_person_id")
-    .eq("round_id", round.id)
-    .eq("giver_person_id", person.id)
-    .maybeSingle();
+  const cookieStore = await cookies();
+  const claimedId = readClaimToken(cookieStore.get(CLAIM_COOKIE)?.value);
+  if (claimedId) {
+    const { data: mine } = await supabase
+      .from("secret_santa_assignments")
+      .select("giver_person_id, recipient_person_id")
+      .eq("id", claimedId)
+      .eq("round_id", round.id)
+      .maybeSingle();
 
-  if (!assignment) return { state: "not_picked_yet", roundYear: round.year };
+    if (mine) {
+      const { data: pair } = await supabase
+        .from("people")
+        .select("id, full_name")
+        .in("id", [mine.giver_person_id, mine.recipient_person_id]);
+      const nameOf = (id: string) => pair?.find((p) => p.id === id)?.full_name ?? "Someone";
+      return {
+        state: "assigned",
+        roundYear: round.year,
+        giverName: nameOf(mine.giver_person_id),
+        recipientName: nameOf(mine.recipient_person_id),
+      };
+    }
+  }
 
-  const { data: recipient } = await supabase
+  const { data: people, error } = await supabase
     .from("people")
-    .select("full_name, notes, phone, email, birthday_month, birthday_day")
-    .eq("id", assignment.recipient_person_id)
-    .single();
+    .select("id, full_name")
+    .eq("secret_santa_opt_out", false)
+    .order("full_name", { ascending: true });
+  if (error) throw new Error("Couldn't load the list of names. Please try again.");
+
+  const { data: assignments } = await supabase
+    .from("secret_santa_assignments")
+    .select("giver_person_id, assigned_method")
+    .eq("round_id", round.id);
+
+  const takenGivers = new Set(
+    (assignments ?? [])
+      .filter((a) => isSeen(a.assigned_method as AssignmentMethod))
+      .map((a) => a.giver_person_id)
+  );
 
   return {
-    state: "assigned",
+    state: "choose",
     roundYear: round.year,
-    recipientName: recipient?.full_name ?? "Someone",
-    recipientNotes: recipient?.notes ?? null,
-    recipientPhone: recipient?.phone ?? null,
-    recipientEmail: recipient?.email ?? null,
-    recipientBirthdayMonth: recipient?.birthday_month ?? null,
-    recipientBirthdayDay: recipient?.birthday_day ?? null,
+    isActive: round.is_active,
+    names: (people ?? []).map((p) => ({
+      id: p.id,
+      name: p.full_name,
+      taken: takenGivers.has(p.id),
+    })),
   };
 }
 
+const ALREADY_USED =
+  "That name has already been used to pick. If that wasn't you, let an admin know and they'll sort it out.";
+
 /**
- * Public: A signed-in, roster-linked member picks their own Secret Santa
- * at random from everyone not yet claimed. Idempotent — re-calling after
- * already picking just returns the existing assignment.
+ * Public: A person taps their own name and gets their match — a pairing an
+ * admin already made for them, or else a random pick from everyone not yet
+ * claimed. Each name works once; the device is then remembered by cookie.
  */
-export async function pickMySecretSanta(
-  userId: string
-): Promise<{ error?: string } & Partial<RecipientDetails>> {
+export async function claimMyName(
+  personId: string
+): Promise<{ error?: string; recipientName?: string }> {
   try {
-    const supabase = getSupabase();
-
-    const { data: person } = await supabase
-      .from("people")
-      .select("id")
-      .eq("linked_user_id", userId)
-      .maybeSingle();
-
-    if (!person) {
-      return { error: "You're not part of this year's Secret Santa roster yet. Ask an admin to add you." };
+    if (typeof personId !== "string" || !/^[0-9a-f-]{36}$/i.test(personId)) {
+      return { error: "Please choose your name from the list." };
     }
+
+    const supabase = getSupabase();
 
     const round = await getLatestRound();
     if (!round) return { error: "Secret Santa hasn't started yet." };
     if (!round.is_active) return { error: "Picking is currently closed." };
 
-    const recipientFields = "full_name, notes, phone, email, birthday_month, birthday_day";
-    function toRecipientDetails(r: {
-      full_name: string;
-      notes: string | null;
-      phone: string | null;
-      email: string | null;
-      birthday_month: number | null;
-      birthday_day: number | null;
-    }): RecipientDetails {
-      return {
-        recipientName: r.full_name,
-        recipientNotes: r.notes,
-        recipientPhone: r.phone,
-        recipientEmail: r.email,
-        recipientBirthdayMonth: r.birthday_month,
-        recipientBirthdayDay: r.birthday_day,
-      };
-    }
-
-    // Idempotent: if they already picked, just return it.
-    const { data: existing } = await supabase
-      .from("secret_santa_assignments")
-      .select("recipient_person_id")
-      .eq("round_id", round.id)
-      .eq("giver_person_id", person.id)
-      .maybeSingle();
-
-    if (existing) {
-      const { data: recipient } = await supabase
-        .from("people")
-        .select(recipientFields)
-        .eq("id", existing.recipient_person_id)
-        .single();
-      return recipient
-        ? toRecipientDetails(recipient)
-        : { recipientName: "Someone", recipientNotes: null, recipientPhone: null, recipientEmail: null, recipientBirthdayMonth: null, recipientBirthdayDay: null };
-    }
-
     // Try a few times in case of a race with another concurrent picker.
     for (let attempt = 0; attempt < 5; attempt++) {
       const { data: participants } = await supabase
         .from("people")
-        .select(`id, ${recipientFields}`)
+        .select("id, full_name")
         .eq("secret_santa_opt_out", false);
+      const people = participants ?? [];
+      const nameOf = (id: string) => people.find((p) => p.id === id)?.full_name ?? "Someone";
 
-      const { data: taken } = await supabase
+      if (!people.some((p) => p.id === personId)) {
+        return { error: "That name isn't on this year's Secret Santa list." };
+      }
+
+      const { data: assignments } = await supabase
         .from("secret_santa_assignments")
-        .select("recipient_person_id")
+        .select("id, giver_person_id, recipient_person_id, assigned_method")
         .eq("round_id", round.id);
+      const rows = assignments ?? [];
 
-      const takenIds = new Set((taken ?? []).map((t) => t.recipient_person_id));
-      const available = (participants ?? []).filter(
-        (p) => p.id !== person.id && !takenIds.has(p.id)
-      );
+      let assignmentId: string | null = null;
+      let recipientId: string | null = null;
 
-      if (available.length === 0) {
-        return { error: "No one is left to be matched with — ask an admin to auto-match the remaining people." };
+      const existing = rows.find((r) => r.giver_person_id === personId);
+      if (existing) {
+        const method = existing.assigned_method as AssignmentMethod;
+        if (isSeen(method)) return { error: ALREADY_USED };
+
+        // An admin already paired them — reveal that pairing and lock the name.
+        const { data: updated, error } = await supabase
+          .from("secret_santa_assignments")
+          .update({ assigned_method: `${method}_seen` })
+          .eq("id", existing.id)
+          .eq("assigned_method", method)
+          .select("id");
+        if (error) return { error: error.message };
+        if (!updated || updated.length === 0) continue; // changed under us — look again
+
+        assignmentId = existing.id;
+        recipientId = existing.recipient_person_id;
+      } else {
+        const picked = chooseRecipient(
+          personId,
+          people.map((p) => p.id),
+          new Set(rows.map((r) => r.giver_person_id)),
+          new Set(rows.map((r) => r.recipient_person_id))
+        );
+        if (!picked) {
+          return { error: "No one is left to be matched with — please let an admin know." };
+        }
+
+        const { data: inserted, error } = await supabase
+          .from("secret_santa_assignments")
+          .insert({
+            round_id: round.id,
+            giver_person_id: personId,
+            recipient_person_id: picked,
+            assigned_method: "self_pick" as AssignmentMethod,
+          })
+          .select("id")
+          .single();
+
+        if (error) {
+          // Unique-constraint race (same name or same recipient claimed first) — retry.
+          if (error.code === "23505") continue;
+          return { error: error.message };
+        }
+
+        assignmentId = inserted.id;
+        recipientId = picked;
       }
 
-      const picked = available[Math.floor(Math.random() * available.length)];
-
-      const { error } = await supabase.from("secret_santa_assignments").insert({
-        round_id: round.id,
-        giver_person_id: person.id,
-        recipient_person_id: picked.id,
-        assigned_method: "self_pick" as AssignmentMethod,
-      });
-
-      if (!error) {
-        revalidatePath("/secret-santa");
-        return toRecipientDetails(picked);
+      const token = createClaimToken(assignmentId!);
+      if (token) {
+        const cookieStore = await cookies();
+        cookieStore.set(CLAIM_COOKIE, token, {
+          httpOnly: true,
+          sameSite: "lax",
+          secure: process.env.NODE_ENV === "production",
+          maxAge: CLAIM_MAX_AGE_S,
+          path: "/",
+        });
       }
 
-      // Unique-constraint race (someone else claimed this recipient first) — retry.
-      if (error.code !== "23505") return { error: error.message };
+      revalidatePath("/admin");
+      return { recipientName: nameOf(recipientId!) };
     }
 
     return { error: "Couldn't complete your pick due to a conflict — please try again." };
@@ -268,7 +300,7 @@ export async function pickMySecretSanta(
  */
 export async function adminGetRoundOverview(roundId: string): Promise<{
   mapping: SecretSantaMappingRow[];
-  notPicked: (Person & { canSelfPick: boolean })[];
+  notPicked: Person[];
   totalParticipants: number;
 }> {
   await requireAdminSession();
@@ -305,9 +337,7 @@ export async function adminGetRoundOverview(roundId: string): Promise<{
   }));
 
   const pickedGiverIds = new Set(rows.map((r) => r.giver_person_id));
-  const notPicked = participants
-    .filter((p) => !pickedGiverIds.has(p.id))
-    .map((p) => ({ ...p, canSelfPick: !!p.linked_user_id }));
+  const notPicked = participants.filter((p) => !pickedGiverIds.has(p.id));
 
   return { mapping, notPicked, totalParticipants: participants.length };
 }
@@ -479,5 +509,53 @@ export async function adminUnassign(
     return {};
   } catch (e) {
     return { error: e instanceof Error ? e.message : "Failed to unassign" };
+  }
+}
+
+/**
+ * Admin: Let a person reveal their match again (new phone, or someone else
+ * tapped their name). Keeps the pairing but gives it a fresh id, so whichever
+ * device revealed it before can no longer see it, and unlocks the name.
+ */
+export async function adminResetReveal(
+  roundId: string,
+  giverPersonId: string
+): Promise<{ error?: string }> {
+  try {
+    await requireAdminSession();
+    const supabase = getSupabase();
+
+    const { data: row } = await supabase
+      .from("secret_santa_assignments")
+      .select("id, recipient_person_id, assigned_method")
+      .eq("round_id", roundId)
+      .eq("giver_person_id", giverPersonId)
+      .maybeSingle();
+
+    if (!row) return { error: "That pairing no longer exists." };
+
+    const { error: deleteError } = await supabase
+      .from("secret_santa_assignments")
+      .delete()
+      .eq("id", row.id);
+    if (deleteError) return { error: deleteError.message };
+
+    const { error } = await supabase.from("secret_santa_assignments").insert({
+      round_id: roundId,
+      giver_person_id: giverPersonId,
+      recipient_person_id: row.recipient_person_id,
+      assigned_method: (row.assigned_method === "auto_match_seen" || row.assigned_method === "auto_match"
+        ? "auto_match"
+        : "manual") as AssignmentMethod,
+    });
+
+    if (error) {
+      return { error: `The old pairing was removed but couldn't be re-created (${error.message}). Assign it again manually.` };
+    }
+
+    revalidatePath("/admin");
+    return {};
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : "Failed to reset" };
   }
 }

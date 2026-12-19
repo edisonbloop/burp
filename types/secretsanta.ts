@@ -1,4 +1,14 @@
-export type AssignmentMethod = "self_pick" | "auto_match" | "manual";
+/**
+ * How a pairing came about. "self_pick" is made when a person reveals their
+ * own match. Admin pairings start as "auto_match" / "manual" and become
+ * "*_seen" once the giver has revealed them, which locks their name.
+ */
+export type AssignmentMethod =
+  | "self_pick"
+  | "auto_match"
+  | "manual"
+  | "auto_match_seen"
+  | "manual_seen";
 
 export interface SecretSantaRound {
   id: string;
@@ -26,20 +36,16 @@ export interface SecretSantaMappingRow {
   assigned_method: AssignmentMethod;
 }
 
-/** The recipient details a giver is shown once assigned — enough to reach out and pick a gift. */
-export interface RecipientDetails {
-  recipientName: string;
-  recipientNotes: string | null;
-  recipientPhone: string | null;
-  recipientEmail: string | null;
-  recipientBirthdayMonth: number | null;
-  recipientBirthdayDay: number | null;
+/** One name on the public "who are you?" list. */
+export interface SecretSantaName {
+  id: string;
+  name: string;
+  /** Someone has already revealed this person's match. */
+  taken: boolean;
 }
 
-/** What a signed-in participant sees about their own round status. */
-export type MyAssignmentStatus =
-  | { state: "not_signed_in" }
-  | { state: "not_in_roster" }
-  | { state: "no_active_round" }
-  | { state: "not_picked_yet"; roundYear: number }
-  | ({ state: "assigned"; roundYear: number } & RecipientDetails);
+/** What a visitor to the Secret Santa page sees. Never the full mapping. */
+export type SecretSantaView =
+  | { state: "no_round" }
+  | { state: "choose"; roundYear: number; isActive: boolean; names: SecretSantaName[] }
+  | { state: "assigned"; roundYear: number; giverName: string; recipientName: string };

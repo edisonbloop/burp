@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 
 export const metadata: Metadata = {
   title: "Secret Santa — BURP",
-  description: "Pick your Secret Santa for the year.",
+  description: "Find out who you're gifting this Christmas.",
   robots: { index: false, follow: false },
 };
 

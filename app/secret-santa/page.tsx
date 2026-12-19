@@ -2,10 +2,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { getSupabaseBrowserClient } from "@/lib/supabase-client";
-import { getMyAssignmentStatus, pickMySecretSanta } from "@/lib/secretsanta-actions";
-import { MONTH_NAMES } from "@/types/crm";
-import type { MyAssignmentStatus } from "@/types/secretsanta";
+import { claimMyName, getSecretSantaView } from "@/lib/secretsanta-actions";
+import type { SecretSantaName, SecretSantaView } from "@/types/secretsanta";
 
 const accent = { fontFamily: "var(--font-accent)" };
 const display = { fontFamily: "var(--font-display)" };
@@ -81,27 +79,27 @@ function ConfettiBurst() {
   );
 }
 
+/** Whole calendar days until December 25 (0 on the day itself). */
 function daysUntilChristmas(): number {
   const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   let christmas = new Date(now.getFullYear(), 11, 25);
-  if (now > christmas) christmas = new Date(now.getFullYear() + 1, 11, 25);
-  return Math.max(0, Math.ceil((christmas.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)));
-}
-
-function waLink(phone: string): string {
-  return `https://wa.me/${phone.replace(/[^\d]/g, "")}`;
+  if (today > christmas) christmas = new Date(now.getFullYear() + 1, 11, 25);
+  return Math.round((christmas.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
 }
 
 export default function SecretSantaPage() {
-  const supabase = getSupabaseBrowserClient();
-  const [userId, setUserId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
-  const [status, setStatus] = useState<MyAssignmentStatus | null>(null);
+  const [view, setView] = useState<SecretSantaView | null>(null);
+  const [query, setQuery] = useState("");
+  const [chosen, setChosen] = useState<SecretSantaName | null>(null);
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState("");
   const [retryCount, setRetryCount] = useState(0);
   const [showConfetti, setShowConfetti] = useState(false);
+  // Computed after mount so the server-rendered HTML can't disagree with the visitor's clock.
+  const [daysLeft, setDaysLeft] = useState<number | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -109,16 +107,11 @@ export default function SecretSantaPage() {
     async function load() {
       setLoading(true);
       setLoadError("");
+      setDaysLeft(daysUntilChristmas());
       try {
-        const {
-          data: { session },
-        } = await supabase.auth.getSession();
+        const v = await getSecretSantaView();
         if (!active) return;
-        const uid = session?.user?.id ?? null;
-        setUserId(uid);
-        const s = await getMyAssignmentStatus(uid);
-        if (!active) return;
-        setStatus(s);
+        setView(v);
       } catch (e) {
         if (!active) return;
         setLoadError(
@@ -133,20 +126,31 @@ export default function SecretSantaPage() {
     return () => {
       active = false;
     };
-  }, [supabase, retryCount]);
+  }, [retryCount]);
 
-  async function handlePick() {
-    if (!userId) return;
+  async function handleReveal() {
+    if (!chosen) return;
     setError("");
     setPicking(true);
     try {
-      const res = await pickMySecretSanta(userId);
-      if (res.error) {
-        setError(res.error);
+      const res = await claimMyName(chosen.id);
+      if (res.error || !res.recipientName) {
+        setError(res.error || "Something went wrong. Please try again.");
+        // The list may be stale (e.g. the name was just taken) — refresh it.
+        try {
+          setView(await getSecretSantaView());
+        } catch {
+          /* keep the current list */
+        }
         return;
       }
-      const refreshed = await getMyAssignmentStatus(userId);
-      setStatus(refreshed);
+      setView({
+        state: "assigned",
+        roundYear: view?.state === "choose" ? view.roundYear : new Date().getFullYear(),
+        giverName: chosen.name,
+        recipientName: res.recipientName,
+      });
+      setChosen(null);
       setShowConfetti(true);
       setTimeout(() => setShowConfetti(false), 3000);
     } catch (e) {
@@ -156,7 +160,11 @@ export default function SecretSantaPage() {
     }
   }
 
-  const daysLeft = daysUntilChristmas();
+  const filteredNames = useMemo(() => {
+    if (view?.state !== "choose") return [];
+    const q = query.trim().toLowerCase();
+    return q ? view.names.filter((n) => n.name.toLowerCase().includes(q)) : view.names;
+  }, [view, query]);
 
   return (
     <main className="flex flex-col flex-1 min-h-screen bg-vellum text-ink">
@@ -199,8 +207,15 @@ export default function SecretSantaPage() {
           >
             Secret Santa
           </h1>
-          <p className="text-xs text-stone-mid uppercase tracking-widest font-semibold" style={accent}>
-            🎅 {daysLeft} {daysLeft === 1 ? "day" : "days"} until Christmas
+          <p
+            className="text-xs text-stone-mid uppercase tracking-widest font-semibold min-h-4"
+            style={accent}
+          >
+            {daysLeft === null
+              ? ""
+              : daysLeft === 0
+                ? "🎅 Merry Christmas!"
+                : `🎅 ${daysLeft} ${daysLeft === 1 ? "day" : "days"} until Christmas`}
           </p>
         </div>
       </section>
@@ -230,35 +245,7 @@ export default function SecretSantaPage() {
           </div>
         )}
 
-        {!loading && !loadError && status?.state === "not_signed_in" && (
-          <div className="p-8 rounded-3xl border border-stone-edge bg-parchment-soft">
-            <div className="text-3xl mb-4">🎄</div>
-            <h2 className="text-2xl font-bold text-ink mb-3" style={display}>
-              Please sign in
-            </h2>
-            <p className="text-sm text-stone-mid mb-6">Sign in to pick your Secret Santa.</p>
-            <Link
-              href="/signin?redirect=/secret-santa"
-              className="inline-block px-6 py-3 rounded-xl bg-ink hover:bg-stone text-vellum font-semibold text-sm transition-colors"
-            >
-              Sign in
-            </Link>
-          </div>
-        )}
-
-        {!loading && !loadError && status?.state === "not_in_roster" && (
-          <div className="p-8 rounded-3xl border border-stone-edge bg-parchment-soft">
-            <div className="text-3xl mb-4">🎀</div>
-            <h2 className="text-2xl font-bold text-ink mb-3" style={display}>
-              Not quite yet
-            </h2>
-            <p className="text-sm text-stone-mid leading-relaxed">
-              You&rsquo;re not part of this year&rsquo;s Secret Santa roster. Reach out to an admin to get added.
-            </p>
-          </div>
-        )}
-
-        {!loading && !loadError && status?.state === "no_active_round" && (
+        {!loading && !loadError && view?.state === "no_round" && (
           <div className="p-8 rounded-3xl border border-stone-edge bg-parchment-soft">
             <div className="text-3xl mb-4">⛄</div>
             <h2 className="text-2xl font-bold text-ink mb-3" style={display}>
@@ -270,31 +257,122 @@ export default function SecretSantaPage() {
           </div>
         )}
 
-        {!loading && !loadError && status?.state === "not_picked_yet" && (
-          <div className="p-8 rounded-3xl border-2 border-gold-soft/60 bg-gradient-to-b from-gold-wash/40 to-parchment-soft">
+        {!loading && !loadError && view?.state === "choose" && !view.isActive && (
+          <div className="p-8 rounded-3xl border border-stone-edge bg-parchment-soft">
+            <div className="text-3xl mb-4">🎀</div>
+            <h2 className="text-2xl font-bold text-ink mb-3" style={display}>
+              Picking is closed
+            </h2>
+            <p className="text-sm text-stone-mid leading-relaxed">
+              Picking for the {view.roundYear} Secret Santa is closed for now. If you still need
+              your match, reach out to an admin.
+            </p>
+          </div>
+        )}
+
+        {/* Step 1: find your own name */}
+        {!loading && !loadError && view?.state === "choose" && view.isActive && !chosen && (
+          <div className="p-6 sm:p-8 rounded-3xl border-2 border-gold-soft/60 bg-gradient-to-b from-gold-wash/40 to-parchment-soft">
             <div className="text-5xl mb-4">🎁</div>
             <h2 className="text-2xl font-bold text-ink mb-3" style={display}>
-              It&rsquo;s time to pick!
+              First, who are you?
             </h2>
-            <p className="text-sm text-stone-mid mb-7 leading-relaxed max-w-sm mx-auto">
-              Pick your person for the {status.roundYear}{" "}
-              Secret Santa. Once picked, it&rsquo;s final — only you will know who you&rsquo;re gifting. 🤫
+            <p className="text-sm text-stone-mid mb-5 leading-relaxed max-w-sm mx-auto">
+              Tap your own name to find out who you&rsquo;re gifting for the {view.roundYear} Secret
+              Santa.
             </p>
-            <button
-              onClick={handlePick}
-              disabled={picking}
-              className="px-9 py-4 rounded-full bg-ink hover:bg-stone text-vellum font-bold text-sm tracking-wide uppercase transition-all disabled:opacity-60 animate-santa-glow hover:scale-105"
-              style={accent}
-            >
-              {picking ? "Picking…" : "🎁 Pick My Secret Santa"}
-            </button>
+            <label htmlFor="santa-name-search" className="sr-only">
+              Search for your name
+            </label>
+            <input
+              id="santa-name-search"
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search for your name…"
+              autoComplete="off"
+              className="w-full px-4 py-3 mb-3 rounded-xl border border-stone-edge bg-white text-sm text-ink placeholder:text-stone-light focus:outline-none focus:border-gold"
+            />
             {error && (
-              <p className="mt-4 text-sm text-red-600 bg-red-50 border border-red-200 rounded-xl px-4 py-3">{error}</p>
+              <p className="mb-3 text-sm text-red-600 bg-red-50 border border-red-200 rounded-xl px-4 py-3">
+                {error}
+              </p>
+            )}
+            <ul className="max-h-80 overflow-y-auto space-y-1.5 text-left pr-1">
+              {filteredNames.map((n) => (
+                <li key={n.id}>
+                  <button
+                    onClick={() => {
+                      setError("");
+                      setChosen(n);
+                    }}
+                    disabled={n.taken}
+                    className="w-full flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-stone-edge bg-white text-sm font-medium text-ink text-left transition-colors hover:border-gold disabled:bg-parchment-soft disabled:text-stone-light disabled:hover:border-stone-edge disabled:cursor-not-allowed"
+                  >
+                    <span className="truncate">{n.name}</span>
+                    {n.taken && (
+                      <span
+                        className="text-[9px] font-bold uppercase tracking-wider flex-shrink-0"
+                        style={accent}
+                      >
+                        Already picked
+                      </span>
+                    )}
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {filteredNames.length === 0 && (
+              <p className="text-sm text-stone-mid py-4">
+                {view.names.length === 0
+                  ? "The list of names isn't ready yet. Check back soon!"
+                  : "No name matches that. Check the spelling, or ask an admin to add you."}
+              </p>
             )}
           </div>
         )}
 
-        {!loading && !loadError && status?.state === "assigned" && (
+        {/* Step 2: confirm, then reveal */}
+        {!loading && !loadError && view?.state === "choose" && view.isActive && chosen && (
+          <div className="p-8 rounded-3xl border-2 border-gold-soft/60 bg-gradient-to-b from-gold-wash/40 to-parchment-soft">
+            <div className="text-5xl mb-4">🎁</div>
+            <p className="text-sm text-stone-mid mb-1">You are</p>
+            <h2 className="text-3xl font-bold text-ink mb-4 leading-tight" style={display}>
+              {chosen.name}
+            </h2>
+            <p className="text-sm text-stone-mid mb-7 leading-relaxed max-w-sm mx-auto">
+              Each name can only be used once, and your match will only show on this device.
+              Please only reveal your own. 🤫
+            </p>
+            <button
+              onClick={handleReveal}
+              disabled={picking}
+              className="px-9 py-4 rounded-full bg-ink hover:bg-stone text-vellum font-bold text-sm tracking-wide uppercase transition-all disabled:opacity-60 animate-santa-glow hover:scale-105"
+              style={accent}
+            >
+              {picking ? "Picking…" : "🎁 Reveal My Secret Santa"}
+            </button>
+            <div className="mt-5">
+              <button
+                onClick={() => {
+                  setError("");
+                  setChosen(null);
+                }}
+                disabled={picking}
+                className="text-xs font-semibold text-stone-mid underline underline-offset-2 hover:text-ink"
+              >
+                That&rsquo;s not me — go back
+              </button>
+            </div>
+            {error && (
+              <p className="mt-4 text-sm text-red-600 bg-red-50 border border-red-200 rounded-xl px-4 py-3">
+                {error}
+              </p>
+            )}
+          </div>
+        )}
+
+        {!loading && !loadError && view?.state === "assigned" && (
           <div className="relative">
             {showConfetti && <ConfettiBurst />}
             <div className="relative z-20 animate-santa-reveal">
@@ -302,78 +380,24 @@ export default function SecretSantaPage() {
                 className="text-[10px] font-bold tracking-widest text-gold-deep uppercase inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-gold-wash border border-gold-soft/50 mb-5"
                 style={accent}
               >
-                🔒 {status.roundYear} · Shhh, it&rsquo;s a secret
+                🔒 {view.roundYear} · Shhh, it&rsquo;s a secret
               </span>
 
-              <p className="text-sm text-stone-mid mb-2">You&rsquo;re gifting</p>
-              <h2 className="text-5xl font-bold text-ink mb-1 leading-tight" style={display}>
-                {status.recipientName}
+              <p className="text-sm text-stone-mid mb-2">{view.giverName}, you&rsquo;re gifting</p>
+              <h2 className="text-5xl font-bold text-ink mb-6 leading-tight" style={display}>
+                {view.recipientName}
               </h2>
-              {status.recipientBirthdayMonth && status.recipientBirthdayDay && (
-                <p className="text-xs text-gold-deep font-semibold mb-6">
-                  🎂 Birthday: {MONTH_NAMES[status.recipientBirthdayMonth - 1]} {status.recipientBirthdayDay}
-                </p>
-              )}
 
-              {/* Contact details */}
-              <div className="mb-6 p-5 rounded-2xl bg-ink text-vellum text-left">
-                <p
-                  className="text-[10px] font-bold tracking-widest uppercase text-gold mb-3"
-                  style={accent}
-                >
-                  Reach Out to Them
+              <div className="text-left mb-6 p-4 rounded-2xl bg-parchment-soft border border-stone-edge">
+                <p className="text-sm text-stone-mid leading-relaxed">
+                  📸 Take a screenshot or write the name down. It will only show again on this
+                  device.
                 </p>
-                {status.recipientPhone || status.recipientEmail ? (
-                  <div className="flex flex-wrap gap-2">
-                    {status.recipientPhone && (
-                      <>
-                        <a
-                          href={waLink(status.recipientPhone)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#25D366]/15 text-[#25D366] text-xs font-bold hover:bg-[#25D366]/25 transition-colors"
-                        >
-                          💬 WhatsApp
-                        </a>
-                        <a
-                          href={`tel:${status.recipientPhone}`}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-vellum/10 text-vellum text-xs font-bold hover:bg-vellum/20 transition-colors"
-                        >
-                          📱 {status.recipientPhone}
-                        </a>
-                      </>
-                    )}
-                    {status.recipientEmail && (
-                      <a
-                        href={`mailto:${status.recipientEmail}`}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-vellum/10 text-vellum text-xs font-bold hover:bg-vellum/20 transition-colors"
-                      >
-                        ✉️ {status.recipientEmail}
-                      </a>
-                    )}
-                  </div>
-                ) : (
-                  <p className="text-xs text-vellum/70">
-                    No contact details on file yet — reach out through the community to connect with them.
-                  </p>
-                )}
               </div>
 
-              {status.recipientNotes && (
-                <div className="text-left mb-6 p-4 rounded-2xl bg-parchment-soft border border-stone-edge">
-                  <p
-                    className="text-[10px] font-bold tracking-widest uppercase text-stone-light mb-1.5"
-                    style={accent}
-                  >
-                    Notes to help you choose
-                  </p>
-                  <p className="text-sm text-stone-mid whitespace-pre-wrap">{status.recipientNotes}</p>
-                </div>
-              )}
-
               <p className="text-xs text-stone-light leading-relaxed">
-                Reach out to them, get to know them a little, and surprise them with a gift by December 25.
-                Keep it a secret — that&rsquo;s the fun part! 🤫🎄
+                Surprise them with a gift by December 25. Keep it a secret — that&rsquo;s the fun
+                part! 🤫🎄
               </p>
             </div>
           </div>
