@@ -161,6 +161,29 @@ export default async function LandingPage() {
         </div>
       </section>
 
+      {/* Year-end: BURP Wrapped */}
+      <section className="px-4 sm:px-6 mt-6 relative z-10">
+        <Link
+          href="/wrapped"
+          className="group relative overflow-hidden max-w-4xl mx-auto flex items-center gap-5 rounded-3xl px-6 sm:px-9 py-5 sm:py-6 text-white shadow-lg"
+          style={{ background: "radial-gradient(120% 140% at 0% 0%, #22385A 0%, #14233A 60%, #0C1626 100%)" }}
+        >
+          <span className="text-4xl sm:text-5xl" aria-hidden>🎁</span>
+          <span className="flex-1 min-w-0">
+            <span className="block text-[10px] font-bold tracking-widest uppercase text-[#E2C27A] mb-1" style={accent}>
+              New · Your year in review
+            </span>
+            <span className="block text-xl sm:text-2xl font-bold leading-snug" style={display}>
+              BURP Wrapped 2026
+            </span>
+            <span className="block text-sm text-white/70">Your burps, your book of the year, and your BURP type.</span>
+          </span>
+          <span className="hidden sm:block text-xs font-bold tracking-widest uppercase text-[#E2C27A] group-hover:translate-x-1 transition-transform" style={accent}>
+            See yours →
+          </span>
+        </Link>
+      </section>
+
       {/* Pillars */}
       <section className="py-20 px-4 sm:px-6">
         <div className="max-w-5xl mx-auto">
