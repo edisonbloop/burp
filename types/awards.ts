@@ -95,25 +95,13 @@ export interface MyAwardVote {
 }
 
 export type AwardBallot =
-  /** Not recognised yet: sign in, or enter a phone number. */
+  | { signedIn: false }
   | {
-      state: "choose";
+      signedIn: true;
       open: boolean;
-      /** Signed in, but the account isn't linked to anyone in the roster yet. */
-      signedIn: boolean;
-      /** They've already left their name for an admin to match. */
-      waiting: boolean;
-    }
-  | {
-      state: "ready";
-      open: boolean;
-      /** Set when recognised by sign-in: keep it so votes can be saved. */
-      token?: string;
-      /** How they were recognised, e.g. "the number ending ••34" — never their roster name. */
-      identity: string;
-      /** Everyone you can vote for (never yourself). */
       nominees: AwardNominee[];
       votes: Record<string, MyAwardVote>;
+      voterCount: number;
     };
 
 /** One nominee (or pair) in a category's results. */
@@ -130,33 +118,8 @@ export interface AwardResult {
   standings: AwardStanding[];
 }
 
-export interface AdminAwardVoter {
-  id: string;
-  name: string;
-  phone: string | null;
-  /** Null until they start voting or an admin copies their link. */
-  token: string | null;
-  /** How many awards they've voted in. */
-  voted: number;
-}
-
-/** Someone we didn't recognise, waiting for an admin to say who they are. */
-export interface AdminAwardRequest {
-  id: string;
-  /** What they typed. */
-  name: string;
-  phone: string | null;
-  /** They asked while signed in: matching also links their account. */
-  signedIn: boolean;
-  created_at: string;
-  /** Roster people whose names look similar, best first. */
-  suggestions: string[];
-}
-
 export interface AdminAwards {
   open: boolean;
   voterCount: number;
   results: AwardResult[];
-  people: AdminAwardVoter[];
-  requests: AdminAwardRequest[];
 }
