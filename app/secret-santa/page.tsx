@@ -2,8 +2,14 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { claimMyName, getSecretSantaView } from "@/lib/secretsanta-actions";
-import type { SecretSantaName, SecretSantaView } from "@/types/secretsanta";
+import { getSupabaseBrowserClient } from "@/lib/supabase-client";
+import { getSecretSantaView, joinSecretSanta, leaveSecretSanta } from "@/lib/secretsanta-actions";
+import { SANTA_HINT_MAX, SANTA_NAME_MAX, type SecretSantaView } from "@/types/secretsanta";
+
+async function token() {
+  const { data } = await getSupabaseBrowserClient().auth.getSession();
+  return data.session?.access_token ?? null;
+}
 
 const accent = { fontFamily: "var(--font-accent)" };
 const display = { fontFamily: "var(--font-display)" };
@@ -88,83 +94,123 @@ function daysUntilChristmas(): number {
   return Math.round((christmas.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
 }
 
+const card = "p-6 sm:p-8 rounded-3xl border-2 border-gold-soft/60 bg-gradient-to-b from-gold-wash/40 to-parchment-soft";
+const primary =
+  "px-8 py-4 rounded-full bg-ink hover:bg-stone text-vellum font-bold text-xs tracking-[0.2em] uppercase transition-all disabled:opacity-60";
+const field =
+  "w-full px-4 py-3 rounded-xl border border-stone-edge bg-white text-base text-ink placeholder:text-stone-light focus:outline-none focus:border-gold";
+
 export default function SecretSantaPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [view, setView] = useState<SecretSantaView | null>(null);
-  const [query, setQuery] = useState("");
-  const [chosen, setChosen] = useState<SecretSantaName | null>(null);
-  const [picking, setPicking] = useState(false);
-  const [error, setError] = useState("");
   const [retryCount, setRetryCount] = useState(0);
-  const [showConfetti, setShowConfetti] = useState(false);
   // Computed after mount so the server-rendered HTML can't disagree with the visitor's clock.
   const [daysLeft, setDaysLeft] = useState<number | null>(null);
 
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState("");
+  const [hint, setHint] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [revealed, setRevealed] = useState(false);
+  const [showConfetti, setShowConfetti] = useState(false);
+
   useEffect(() => {
     let active = true;
-
-    async function load() {
-      setLoading(true);
-      setLoadError("");
-      setDaysLeft(daysUntilChristmas());
-      try {
-        const v = await getSecretSantaView();
+    Promise.resolve()
+      .then(() => {
+        setLoading(true);
+        setLoadError("");
+        setDaysLeft(daysUntilChristmas());
+        return token();
+      })
+      .then((t) => getSecretSantaView(t))
+      .then((v) => {
         if (!active) return;
         setView(v);
-      } catch (e) {
-        if (!active) return;
-        setLoadError(
-          e instanceof Error ? e.message : "Something went wrong loading Secret Santa."
-        );
-      } finally {
-        if (active) setLoading(false);
-      }
-    }
-
-    load();
+        if (v.state === "signed_in") {
+          setName(v.me?.name ?? v.accountName);
+          setHint(v.me?.hint ?? "");
+        }
+      })
+      .catch((e) => active && setLoadError(e instanceof Error ? e.message : "Something went wrong loading Secret Santa."))
+      .finally(() => active && setLoading(false));
     return () => {
       active = false;
     };
   }, [retryCount]);
 
-  async function handleReveal() {
-    if (!chosen) return;
-    setError("");
-    setPicking(true);
-    try {
-      const res = await claimMyName(chosen.id);
-      if (res.error || !res.recipientName) {
-        setError(res.error || "Something went wrong. Please try again.");
-        // The list may be stale (e.g. the name was just taken) — refresh it.
-        try {
-          setView(await getSecretSantaView());
-        } catch {
-          /* keep the current list */
-        }
-        return;
-      }
-      setView({
-        state: "assigned",
-        roundYear: view?.state === "choose" ? view.roundYear : new Date().getFullYear(),
-        giverName: chosen.name,
-        recipientName: res.recipientName,
-      });
-      setChosen(null);
-      setShowConfetti(true);
-      setTimeout(() => setShowConfetti(false), 3000);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Something went wrong. Please try again.");
-    } finally {
-      setPicking(false);
+  async function reload() {
+    const v = await getSecretSantaView(await token());
+    setView(v);
+    if (v.state === "signed_in") {
+      setName(v.me?.name ?? v.accountName);
+      setHint(v.me?.hint ?? "");
     }
   }
 
-  const filteredNames = useMemo(() => {
-    if (view?.state !== "choose") return [];
-    const q = query.trim().toLowerCase();
-    return q ? view.names.filter((n) => n.name.toLowerCase().includes(q)) : view.names;
-  }, [view, query]);
+  async function join() {
+    setError("");
+    setBusy(true);
+    try {
+      const res = await joinSecretSanta(await token(), { name, hint });
+      if (res.error) return setError(res.error);
+      setEditing(false);
+      await reload();
+    } catch {
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function leave() {
+    if (!confirm("Leave this year's Secret Santa?")) return;
+    setError("");
+    setBusy(true);
+    try {
+      const res = await leaveSecretSanta(await token());
+      if (res.error) return setError(res.error);
+      await reload();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function reveal() {
+    setRevealed(true);
+    setShowConfetti(true);
+    setTimeout(() => setShowConfetti(false), 3000);
+  }
+
+  const ready = !loading && !loadError && view;
+  const errorBox = error && (
+    <p className="mt-4 text-sm text-red-600 bg-red-50 border border-red-200 rounded-xl px-4 py-3">{error}</p>
+  );
+
+  const joinForm = view?.state === "signed_in" && (
+    <div className="text-left space-y-4">
+      <label className="block">
+        <span className="block text-xs font-semibold text-stone-mid mb-1.5">Your name — what your Secret Santa will see</span>
+        <input value={name} onChange={(e) => setName(e.target.value.slice(0, SANTA_NAME_MAX))} placeholder="e.g. Caleb Mensah" className={field} />
+        <span className="block text-[11px] text-stone-light mt-1">Use your full name so they know exactly who you are.</span>
+      </label>
+      <label className="block">
+        <span className="block text-xs font-semibold text-stone-mid mb-1.5">
+          Gift hint <span className="font-normal text-stone-light">— optional</span>
+        </span>
+        <textarea
+          value={hint}
+          onChange={(e) => setHint(e.target.value.slice(0, SANTA_HINT_MAX))}
+          rows={2}
+          placeholder="Things you like, sizes, or “no chocolate please”"
+          className={`${field} resize-none`}
+        />
+      </label>
+      {errorBox}
+    </div>
+  );
 
   return (
     <main className="flex flex-col flex-1 min-h-screen bg-vellum text-ink">
@@ -183,10 +229,7 @@ export default function SecretSantaPage() {
       {/* Festive hero */}
       <section
         className="relative py-16 px-4 text-center border-b border-stone-edge/50 overflow-hidden"
-        style={{
-          background:
-            "radial-gradient(ellipse 120% 90% at 50% 0%, var(--color-gold-wash) 0%, var(--color-vellum) 70%)",
-        }}
+        style={{ background: "radial-gradient(ellipse 120% 90% at 50% 0%, var(--color-gold-wash) 0%, var(--color-vellum) 70%)" }}
       >
         <Snowfall />
         <div className="relative z-10">
@@ -195,22 +238,13 @@ export default function SecretSantaPage() {
             <span className="text-4xl">🎄</span>
             <span className="animate-santa-twinkle" style={{ animationDelay: "1.1s" }}>✨</span>
           </div>
-          <span
-            className="text-[10px] font-bold tracking-widest text-gold-deep uppercase block mb-3"
-            style={accent}
-          >
+          <span className="text-[10px] font-bold tracking-widest text-gold-deep uppercase block mb-3" style={accent}>
             A Little Christmas Cheer
           </span>
-          <h1
-            className="text-5xl sm:text-6xl font-bold text-ink tracking-tight leading-tight mb-3"
-            style={display}
-          >
+          <h1 className="text-5xl sm:text-6xl font-bold text-ink tracking-tight leading-tight mb-3" style={display}>
             Secret Santa
           </h1>
-          <p
-            className="text-xs text-stone-mid uppercase tracking-widest font-semibold min-h-4"
-            style={accent}
-          >
+          <p className="text-xs text-stone-mid uppercase tracking-widest font-semibold min-h-4" style={accent}>
             {daysLeft === null
               ? ""
               : daysLeft === 0
@@ -233,9 +267,7 @@ export default function SecretSantaPage() {
             <h2 className="text-2xl font-bold text-ink mb-3" style={display}>
               Couldn&rsquo;t load Secret Santa
             </h2>
-            <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-xl px-4 py-3 mb-6">
-              {loadError}
-            </p>
+            <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-xl px-4 py-3 mb-6">{loadError}</p>
             <button
               onClick={() => setRetryCount((c) => c + 1)}
               className="px-6 py-3 rounded-xl bg-ink hover:bg-stone text-vellum font-semibold text-sm transition-colors"
@@ -245,134 +277,155 @@ export default function SecretSantaPage() {
           </div>
         )}
 
-        {!loading && !loadError && view?.state === "no_round" && (
+        {ready && view.state === "no_round" && (
           <div className="p-8 rounded-3xl border border-stone-edge bg-parchment-soft">
             <div className="text-3xl mb-4">⛄</div>
             <h2 className="text-2xl font-bold text-ink mb-3" style={display}>
               Not started yet
             </h2>
-            <p className="text-sm text-stone-mid leading-relaxed">
-              Secret Santa hasn&rsquo;t begun this year. Check back soon!
-            </p>
+            <p className="text-sm text-stone-mid leading-relaxed">Secret Santa hasn&rsquo;t begun this year. Check back soon!</p>
           </div>
         )}
 
-        {!loading && !loadError && view?.state === "choose" && !view.isActive && (
-          <div className="p-8 rounded-3xl border border-stone-edge bg-parchment-soft">
-            <div className="text-3xl mb-4">🎀</div>
-            <h2 className="text-2xl font-bold text-ink mb-3" style={display}>
-              Picking is closed
-            </h2>
-            <p className="text-sm text-stone-mid leading-relaxed">
-              Picking for the {view.roundYear} Secret Santa is closed for now. If you still need
-              your match, reach out to an admin.
-            </p>
-          </div>
-        )}
-
-        {/* Step 1: find your own name */}
-        {!loading && !loadError && view?.state === "choose" && view.isActive && !chosen && (
-          <div className="p-6 sm:p-8 rounded-3xl border-2 border-gold-soft/60 bg-gradient-to-b from-gold-wash/40 to-parchment-soft">
+        {/* Signed out */}
+        {ready && view.state === "signed_out" && (
+          <div className={card}>
             <div className="text-5xl mb-4">🎁</div>
             <h2 className="text-2xl font-bold text-ink mb-3" style={display}>
-              First, who are you?
+              {view.joiningOpen ? `Join the ${view.roundYear} Secret Santa` : "Names have been drawn"}
             </h2>
-            <p className="text-sm text-stone-mid mb-5 leading-relaxed max-w-sm mx-auto">
-              Tap your own name to find out who you&rsquo;re gifting for the {view.roundYear} Secret
-              Santa.
+            <p className="text-sm text-stone-mid mb-6 leading-relaxed max-w-sm mx-auto">
+              {view.joiningOpen
+                ? "Sign in to join. Once everyone's in, names are drawn and you'll see who you're gifting right here."
+                : "Sign in to see who you're gifting."}
+              {view.entrants > 0 && view.joiningOpen && (
+                <span className="block mt-2 font-semibold text-ink">
+                  {view.entrants} {view.entrants === 1 ? "person has" : "people have"} joined so far.
+                </span>
+              )}
             </p>
-            <label htmlFor="santa-name-search" className="sr-only">
-              Search for your name
-            </label>
-            <input
-              id="santa-name-search"
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search for your name…"
-              autoComplete="off"
-              className="w-full px-4 py-3 mb-3 rounded-xl border border-stone-edge bg-white text-sm text-ink placeholder:text-stone-light focus:outline-none focus:border-gold"
-            />
-            {error && (
-              <p className="mb-3 text-sm text-red-600 bg-red-50 border border-red-200 rounded-xl px-4 py-3">
-                {error}
-              </p>
+            <div className="flex flex-col sm:flex-row gap-3">
+              <Link href="/signin?redirect=/secret-santa" className={`flex-1 text-center whitespace-nowrap ${primary}`} style={accent}>
+                Sign in
+              </Link>
+              <Link
+                href="/signin?mode=signup&redirect=/secret-santa"
+                className="flex-1 text-center whitespace-nowrap px-6 py-4 rounded-full border border-ink text-ink font-bold text-xs tracking-[0.15em] uppercase hover:bg-ink hover:text-vellum transition-all"
+                style={accent}
+              >
+                Create an account
+              </Link>
+            </div>
+            <p className="text-xs text-stone-light mt-4">You&rsquo;ll come straight back here.</p>
+          </div>
+        )}
+
+        {/* Signed in, not joined */}
+        {ready && view.state === "signed_in" && !view.me && (
+          <div className={card}>
+            <div className="text-5xl mb-4">🎁</div>
+            {view.joiningOpen ? (
+              <>
+                <h2 className="text-2xl font-bold text-ink mb-3" style={display}>
+                  Join the {view.roundYear} Secret Santa
+                </h2>
+                <p className="text-sm text-stone-mid mb-6 leading-relaxed max-w-sm mx-auto">
+                  Once everyone&rsquo;s in, names are drawn and you&rsquo;ll see who you&rsquo;re gifting right here.
+                  {view.entrants > 0 && ` ${view.entrants} ${view.entrants === 1 ? "person has" : "people have"} joined so far.`}
+                </p>
+                {joinForm}
+                <button onClick={join} disabled={busy} className={`mt-6 ${primary} animate-santa-glow`} style={accent}>
+                  {busy ? "Joining…" : "🎄 I'm in"}
+                </button>
+              </>
+            ) : (
+              <>
+                <h2 className="text-2xl font-bold text-ink mb-3" style={display}>
+                  Joining has closed
+                </h2>
+                <p className="text-sm text-stone-mid leading-relaxed max-w-sm mx-auto">
+                  Names for the {view.roundYear} Secret Santa have been drawn. If you&rsquo;d still like to take part, ask an
+                  admin to add you.
+                </p>
+              </>
             )}
-            <ul className="max-h-80 overflow-y-auto space-y-1.5 text-left pr-1">
-              {filteredNames.map((n) => (
-                <li key={n.id}>
-                  <button
-                    onClick={() => {
-                      setError("");
-                      setChosen(n);
-                    }}
-                    disabled={n.taken}
-                    className="w-full flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-stone-edge bg-white text-sm font-medium text-ink text-left transition-colors hover:border-gold disabled:bg-parchment-soft disabled:text-stone-light disabled:hover:border-stone-edge disabled:cursor-not-allowed"
-                  >
-                    <span className="truncate">{n.name}</span>
-                    {n.taken && (
-                      <span
-                        className="text-[9px] font-bold uppercase tracking-wider flex-shrink-0"
-                        style={accent}
-                      >
-                        Already picked
-                      </span>
-                    )}
+          </div>
+        )}
+
+        {/* Joined, waiting for the draw (or to be fitted in) */}
+        {ready && view.state === "signed_in" && view.me && !view.match && (
+          <div className={card}>
+            {editing ? (
+              <>
+                <h2 className="text-2xl font-bold text-ink mb-5" style={display}>
+                  Edit your details
+                </h2>
+                {joinForm}
+                <div className="mt-6 flex items-center justify-center gap-4">
+                  <button onClick={() => setEditing(false)} className="text-sm text-stone-mid hover:text-ink">
+                    Cancel
                   </button>
-                </li>
-              ))}
-            </ul>
-            {filteredNames.length === 0 && (
-              <p className="text-sm text-stone-mid py-4">
-                {view.names.length === 0
-                  ? "The list of names isn't ready yet. Check back soon!"
-                  : "No name matches that. Check the spelling, or ask an admin to add you."}
-              </p>
+                  <button onClick={join} disabled={busy} className={primary} style={accent}>
+                    {busy ? "Saving…" : "Save"}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="text-5xl mb-4">🎉</div>
+                <h2 className="text-2xl font-bold text-ink mb-3" style={display}>
+                  You&rsquo;re in, {view.me.name.split(" ")[0]}!
+                </h2>
+                <p className="text-sm text-stone-mid mb-5 leading-relaxed max-w-sm mx-auto">
+                  {view.drawn
+                    ? "You joined after names were drawn, so an admin will fit you in soon. Check back here."
+                    : `${view.entrants} ${view.entrants === 1 ? "person has" : "people have"} joined. Once names are drawn, come back here to see who you're gifting.`}
+                </p>
+                <div className="text-left p-4 rounded-2xl bg-white/70 border border-stone-edge text-sm space-y-1">
+                  <p>
+                    <span className="text-stone-mid">Your Secret Santa will see: </span>
+                    <span className="font-semibold text-ink">{view.me.name}</span>
+                  </p>
+                  {view.me.hint && (
+                    <p>
+                      <span className="text-stone-mid">Your hint: </span>
+                      <span className="text-ink">{view.me.hint}</span>
+                    </p>
+                  )}
+                </div>
+                <div className="mt-5 flex items-center justify-center gap-5 text-xs font-semibold">
+                  <button onClick={() => setEditing(true)} className="text-stone-mid underline underline-offset-2 hover:text-ink">
+                    Edit name or hint
+                  </button>
+                  {!view.drawn && (
+                    <button onClick={leave} disabled={busy} className="text-stone-light underline underline-offset-2 hover:text-red-600">
+                      Leave
+                    </button>
+                  )}
+                </div>
+                {errorBox}
+              </>
             )}
           </div>
         )}
 
-        {/* Step 2: confirm, then reveal */}
-        {!loading && !loadError && view?.state === "choose" && view.isActive && chosen && (
-          <div className="p-8 rounded-3xl border-2 border-gold-soft/60 bg-gradient-to-b from-gold-wash/40 to-parchment-soft">
-            <div className="text-5xl mb-4">🎁</div>
-            <p className="text-sm text-stone-mid mb-1">You are</p>
-            <h2 className="text-3xl font-bold text-ink mb-4 leading-tight" style={display}>
-              {chosen.name}
+        {/* Matched: tap to reveal (so nobody nearby sees it by accident) */}
+        {ready && view.state === "signed_in" && view.match && !revealed && (
+          <div className={card}>
+            <div className="text-5xl mb-4 animate-santa-twinkle">🎁</div>
+            <h2 className="text-2xl font-bold text-ink mb-3" style={display}>
+              Names have been drawn!
             </h2>
             <p className="text-sm text-stone-mid mb-7 leading-relaxed max-w-sm mx-auto">
-              Each name can only be used once, and your match will only show on this device.
-              Please only reveal your own. 🤫
+              Make sure nobody&rsquo;s looking over your shoulder. 🤫
             </p>
-            <button
-              onClick={handleReveal}
-              disabled={picking}
-              className="px-9 py-4 rounded-full bg-ink hover:bg-stone text-vellum font-bold text-sm tracking-wide uppercase transition-all disabled:opacity-60 animate-santa-glow hover:scale-105"
-              style={accent}
-            >
-              {picking ? "Picking…" : "🎁 Reveal My Secret Santa"}
+            <button onClick={reveal} className={`${primary} animate-santa-glow hover:scale-105`} style={accent}>
+              🎁 Reveal who I&rsquo;m gifting
             </button>
-            <div className="mt-5">
-              <button
-                onClick={() => {
-                  setError("");
-                  setChosen(null);
-                }}
-                disabled={picking}
-                className="text-xs font-semibold text-stone-mid underline underline-offset-2 hover:text-ink"
-              >
-                That&rsquo;s not me — go back
-              </button>
-            </div>
-            {error && (
-              <p className="mt-4 text-sm text-red-600 bg-red-50 border border-red-200 rounded-xl px-4 py-3">
-                {error}
-              </p>
-            )}
           </div>
         )}
 
-        {!loading && !loadError && view?.state === "assigned" && (
+        {ready && view.state === "signed_in" && view.match && revealed && (
           <div className="relative">
             {showConfetti && <ConfettiBurst />}
             <div className="relative z-20 animate-santa-reveal">
@@ -382,22 +435,21 @@ export default function SecretSantaPage() {
               >
                 🔒 {view.roundYear} · Shhh, it&rsquo;s a secret
               </span>
-
-              <p className="text-sm text-stone-mid mb-2">{view.giverName}, you&rsquo;re gifting</p>
+              <p className="text-sm text-stone-mid mb-2">{view.me?.name.split(" ")[0]}, you&rsquo;re gifting</p>
               <h2 className="text-5xl font-bold text-ink mb-6 leading-tight" style={display}>
-                {view.recipientName}
+                {view.match.name}
               </h2>
-
-              <div className="text-left mb-6 p-4 rounded-2xl bg-parchment-soft border border-stone-edge">
-                <p className="text-sm text-stone-mid leading-relaxed">
-                  📸 Take a screenshot or write the name down. It will only show again on this
-                  device.
-                </p>
-              </div>
-
+              {view.match.hint && (
+                <div className="text-left mb-6 p-4 rounded-2xl bg-white border border-gold-soft/60">
+                  <p className="text-[10px] font-bold uppercase tracking-widest text-gold-deep mb-1" style={accent}>
+                    Their hint
+                  </p>
+                  <p className="text-sm text-ink leading-relaxed">{view.match.hint}</p>
+                </div>
+              )}
               <p className="text-xs text-stone-light leading-relaxed">
-                Surprise them with a gift by December 25. Keep it a secret — that&rsquo;s the fun
-                part! 🤫🎄
+                You can come back and check any time — just sign in. Surprise them by December 25, and keep it a secret!
+                🤫🎄
               </p>
             </div>
           </div>

@@ -8,7 +8,7 @@ import { getFacilitationTimetable } from "@/lib/timetable-actions";
 import { adminGetAttributes, adminGetReferences } from "@/lib/admin-attribute-actions";
 import { getAdminWorshipRsvps, getAdminWorshipAttendance } from "@/lib/worship-actions";
 import { getPeople } from "@/lib/crm-actions";
-import { getLatestRound, adminGetRoundOverview } from "@/lib/secretsanta-actions";
+import { adminGetSecretSanta } from "@/lib/secretsanta-actions";
 import { getAdminAssessmentResults } from "@/lib/admin-assessment-actions";
 import { getActiveRound as getActiveOutreachRound, adminGetRoundOverview as adminGetOutreachOverview } from "@/lib/outreach-actions";
 import { adminGetBirthdayCards } from "@/lib/birthday-actions";
@@ -67,7 +67,7 @@ export default async function AdminPage() {
     worshipRsvps,
     worshipAttendance,
     people,
-    secretSantaRound,
+    secretSanta,
     assessmentResults,
     outreachRound,
     birthdayCards,
@@ -85,7 +85,7 @@ export default async function AdminPage() {
     getAdminWorshipRsvps(),
     getAdminWorshipAttendance(),
     getPeople(),
-    getLatestRound(),
+    adminGetSecretSanta(),
     getAdminAssessmentResults(),
     getActiveOutreachRound(),
     adminGetBirthdayCards(),
@@ -93,9 +93,6 @@ export default async function AdminPage() {
     adminGetAwards(),
   ]);
 
-  const secretSantaOverview = secretSantaRound
-    ? await adminGetRoundOverview(secretSantaRound.id)
-    : { mapping: [], notPicked: [], totalParticipants: 0 };
 
   const outreachOverview = outreachRound
     ? await adminGetOutreachOverview(outreachRound.id)
@@ -140,7 +137,7 @@ export default async function AdminPage() {
             { label: "Worship RSVPs", value: worshipRsvps.length },
             { label: "Venue Attendance", value: worshipAttendance.length },
             { label: "People (CRM)", value: people.length },
-            { label: "Secret Santa Matched", value: secretSantaOverview.mapping.length },
+            { label: "Secret Santa Joined", value: secretSanta.entries.length },
             { label: "Leadership Feedback", value: assessmentResults.submissions.length },
             { label: "Outreach Ideas", value: outreachOverview.ideas.length },
             { label: "Outreach Voters", value: outreachOverview.totalVoters },
@@ -182,10 +179,7 @@ export default async function AdminPage() {
           worshipRsvps={worshipRsvps}
           worshipAttendance={worshipAttendance}
           people={people}
-          secretSantaRound={secretSantaRound}
-          secretSantaMapping={secretSantaOverview.mapping}
-          secretSantaNotPicked={secretSantaOverview.notPicked}
-          secretSantaTotal={secretSantaOverview.totalParticipants}
+          secretSanta={secretSanta}
           assessmentStats={assessmentResults.stats}
           assessmentSubmissions={assessmentResults.submissions}
           outreachRound={outreachRound}

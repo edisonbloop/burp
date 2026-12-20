@@ -24,7 +24,7 @@ import type { FacilitationTimetable } from "@/types/timetable";
 import type { GodAttribute, AttributeReference } from "@/types/attributes";
 import type { WorshipRsvp, WorshipAttendance } from "@/types/worship";
 import type { Person } from "@/types/crm";
-import type { SecretSantaMappingRow, SecretSantaRound } from "@/types/secretsanta";
+import type { AdminSecretSanta } from "@/types/secretsanta";
 import type { AdminAggregateStats, AdminAssessmentSubmission } from "@/types/admin-assessment";
 import type { OutreachRound, OutreachIdea, VoteTally } from "@/types/outreach";
 import type { AdminBirthdayCard } from "@/types/birthday";
@@ -65,10 +65,7 @@ interface AdminTabsProps {
   worshipRsvps: WorshipRsvp[];
   worshipAttendance: WorshipAttendance[];
   people: Person[];
-  secretSantaRound: SecretSantaRound | null;
-  secretSantaMapping: SecretSantaMappingRow[];
-  secretSantaNotPicked: Person[];
-  secretSantaTotal: number;
+  secretSanta: AdminSecretSanta;
   assessmentStats: AdminAggregateStats[];
   assessmentSubmissions: AdminAssessmentSubmission[];
   outreachRound: OutreachRound | null;
@@ -113,10 +110,7 @@ export default function AdminTabs({
   worshipRsvps,
   worshipAttendance,
   people,
-  secretSantaRound,
-  secretSantaMapping,
-  secretSantaNotPicked,
-  secretSantaTotal,
+  secretSanta,
   assessmentStats,
   assessmentSubmissions,
   outreachRound,
@@ -187,13 +181,7 @@ export default function AdminTabs({
       )}
       {activeTab === "people" && <AdminCrmPanel people={people} />}
       {activeTab === "secretsanta" && (
-        <AdminSecretSantaPanel
-          round={secretSantaRound}
-          people={people}
-          mapping={secretSantaMapping}
-          notPicked={secretSantaNotPicked}
-          totalParticipants={secretSantaTotal}
-        />
+        <AdminSecretSantaPanel data={secretSanta} />
       )}
       {activeTab === "assessment" && (
         <AdminAssessmentResults stats={assessmentStats} submissions={assessmentSubmissions} />
