@@ -1,4 +1,5 @@
 export const AWARD_REASON_MAX = 140;
+export const AWARD_NAME_MAX = 60;
 
 export interface AwardCategory {
   slug: string;
@@ -83,14 +84,16 @@ export const AWARD_CATEGORIES: AwardCategory[] = [
 
 export const AWARD_BY_SLUG = new Map(AWARD_CATEGORIES.map((c) => [c.slug, c]));
 
-export interface AwardNominee {
-  id: string;
+/** A name offered while typing: members' account names come first. */
+export interface AwardSuggestion {
   name: string;
+  /** Has a BURP account. */
+  member: boolean;
 }
 
 export interface MyAwardVote {
-  nominee_id: string;
-  partner_id: string | null;
+  nominee: string;
+  partner: string | null;
   reason: string | null;
 }
 
@@ -99,7 +102,7 @@ export type AwardBallot =
   | {
       signedIn: true;
       open: boolean;
-      nominees: AwardNominee[];
+      suggestions: AwardSuggestion[];
       votes: Record<string, MyAwardVote>;
       voterCount: number;
     };
@@ -118,8 +121,25 @@ export interface AwardResult {
   standings: AwardStanding[];
 }
 
+/** A distinct typed name, for spotting and merging spelling variants. */
+export interface AdminAwardName {
+  /** Spelling key (no capitals, spaces or punctuation), after merges. */
+  key: string;
+  /** How it's shown in results. */
+  name: string;
+  /** Times it was typed, across all awards. */
+  votes: number;
+  /** The different ways voters typed it. */
+  spellings: string[];
+  /** Spelling keys merged into this one (each can be undone). */
+  mergedFrom: string[];
+  /** Keys of other names that look like the same person. */
+  similar: string[];
+}
+
 export interface AdminAwards {
   open: boolean;
   voterCount: number;
   results: AwardResult[];
+  names: AdminAwardName[];
 }

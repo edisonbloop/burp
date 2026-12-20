@@ -1,10 +1,17 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { useEffect, useId, useRef, useState, useTransition } from "react";
 import { getSupabaseBrowserClient } from "@/lib/supabase-client";
 import { castAwardVote, clearAwardVote, getAwardBallot } from "@/lib/awards-actions";
-import { AWARD_CATEGORIES, AWARD_REASON_MAX, type AwardBallot, type AwardNominee, type MyAwardVote } from "@/types/awards";
+import {
+  AWARD_CATEGORIES,
+  AWARD_NAME_MAX,
+  AWARD_REASON_MAX,
+  type AwardBallot,
+  type AwardSuggestion,
+  type MyAwardVote,
+} from "@/types/awards";
 import Initials from "./Initials";
 
 const accent = { fontFamily: "var(--font-accent)" };
@@ -79,11 +86,10 @@ function Ballot({ initial }: { initial: Ready }) {
   const [index, setIndex] = useState(firstOpen === -1 ? TOTAL : firstOpen);
   const draftFor = (i: number, v: Record<string, MyAwardVote>) => {
     const saved = AWARD_CATEGORIES[i] && v[AWARD_CATEGORIES[i].slug];
-    return { picks: saved ? [saved.nominee_id, ...(saved.partner_id ? [saved.partner_id] : [])] : [], reason: saved?.reason ?? "" };
+    return { names: [saved?.nominee ?? "", saved?.partner ?? ""], reason: saved?.reason ?? "" };
   };
-  const [picks, setPicks] = useState<string[]>(() => draftFor(index, initial.votes).picks);
+  const [names, setNames] = useState<string[]>(() => draftFor(index, initial.votes).names);
   const [reason, setReason] = useState(() => draftFor(index, initial.votes).reason);
-  const [query, setQuery] = useState("");
   const [error, setError] = useState("");
   const [pending, start] = useTransition();
   const topRef = useRef<HTMLDivElement>(null);
@@ -91,62 +97,65 @@ function Ballot({ initial }: { initial: Ready }) {
   const open = initial.open;
   const award = AWARD_CATEGORIES[index];
   const voted = AWARD_CATEGORIES.filter((c) => votes[c.slug]).length;
-  const nameOf = useMemo(() => new Map(initial.nominees.map((n) => [n.id, n.name])), [initial.nominees]);
 
   // Move to an award, loading whatever was saved for it.
   function go(i: number, v: Record<string, MyAwardVote> = votes) {
     const d = draftFor(i, v);
     setIndex(i);
-    setPicks(d.picks);
+    setNames(d.names);
     setReason(d.reason);
-    setQuery("");
     setError("");
     topRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   const needed = award?.pair ? 2 : 1;
-  const complete = picks.length === needed;
+  const typed = names.slice(0, needed).map((n) => n.trim().replace(/\s+/g, " "));
+  const sameKey = (a: string, b: string) => a.toLowerCase().replace(/[^a-z0-9]/g, "") === b.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const complete = typed.every((n) => n.replace(/[^a-zA-Z0-9]/g, "").length >= 2) && !(needed === 2 && sameKey(typed[0], typed[1]));
+  const started = typed.some((n) => n.length > 0);
 
-  function toggle(id: string) {
-    if (!open) return;
+  function setName(slot: number, value: string) {
     setError("");
-    setPicks((p) => {
-      if (p.includes(id)) return p.filter((x) => x !== id);
-      if (needed === 1) return [id];
-      return p.length < 2 ? [...p, id] : [p[0], id];
-    });
+    setNames((n) => n.map((x, i) => (i === slot ? value.slice(0, AWARD_NAME_MAX) : x)));
   }
 
   function saveAndNext() {
     if (!award) return;
     if (!open) return go(index + 1);
     if (!complete) {
-      setError(award.pair ? "Pick two people — or skip this one." : "Pick someone — or skip this one.");
+      setError(
+        award.pair && typed[0] && typed[1] && sameKey(typed[0], typed[1])
+          ? "Type two different people."
+          : award.pair
+            ? "Type both names — or skip this one."
+            : "Type a name — or skip this one."
+      );
       return;
     }
     const saved = votes[award.slug];
     const unchanged =
       saved &&
-      [saved.nominee_id, saved.partner_id].filter(Boolean).sort().join() === [...picks].sort().join() &&
+      [saved.nominee, saved.partner].filter(Boolean).map((n) => n!.toLowerCase()).sort().join() ===
+        typed.map((n) => n.toLowerCase()).sort().join() &&
       (saved.reason ?? "") === reason.trim();
     if (unchanged) return go(index + 1);
 
     start(async () => {
       const res = await castAwardVote(await token(), {
         category: award.slug,
-        nominee_id: picks[0],
-        partner_id: picks[1] ?? null,
+        nominee: typed[0],
+        partner: typed[1] ?? null,
         reason,
       });
       if (res.error) return setError(res.error);
-      const next = { ...votes, [award.slug]: { nominee_id: picks[0], partner_id: picks[1] ?? null, reason: reason.trim() || null } };
+      const next = { ...votes, [award.slug]: { nominee: typed[0], partner: typed[1] ?? null, reason: reason.trim() || null } };
       setVotes(next);
       go(index + 1, next);
     });
   }
 
   function clear() {
-    if (!award || !votes[award.slug]) return setPicks([]);
+    if (!award || !votes[award.slug]) return setNames(["", ""]);
     start(async () => {
       const res = await clearAwardVote(await token(), award.slug);
       if (res.error) return setError(res.error);
@@ -155,12 +164,10 @@ function Ballot({ initial }: { initial: Ready }) {
         delete next[award.slug];
         return next;
       });
-      setPicks([]);
+      setNames(["", ""]);
       setReason("");
     });
   }
-
-  const filtered = initial.nominees.filter((n) => n.name.toLowerCase().includes(query.trim().toLowerCase()));
 
   return (
     <div ref={topRef} className="scroll-mt-24 space-y-6">
@@ -219,7 +226,7 @@ function Ballot({ initial }: { initial: Ready }) {
           <header className="px-6 sm:px-10 pt-8 sm:pt-10 pb-6 text-center border-b border-parchment-deep bg-gradient-to-b from-gold-wash/60 to-transparent">
             <p className="text-[10px] font-bold tracking-[0.3em] uppercase text-gold-deep mb-3" style={accent}>
               Award {index + 1} of {TOTAL}
-              {award.pair && " · Pick a pair"}
+              {award.pair && " · Name a pair"}
             </p>
             <div className="text-4xl mb-2" aria-hidden>
               {award.emoji}
@@ -236,57 +243,19 @@ function Ballot({ initial }: { initial: Ready }) {
           </header>
 
           <div className="px-5 sm:px-10 py-6 space-y-5">
-            {award.pair && (
-              <div className="grid grid-cols-2 gap-3">
-                {[0, 1].map((slot) => {
-                  const id = picks[slot];
-                  return (
-                    <button
-                      key={slot}
-                      type="button"
-                      onClick={() => id && toggle(id)}
-                      disabled={!id || !open}
-                      className={`rounded-2xl border-2 border-dashed px-3 py-3 text-sm flex items-center gap-2 justify-center min-h-14 ${
-                        id ? "border-gold bg-gold-wash text-ink" : "border-stone-edge text-stone-light"
-                      }`}
-                    >
-                      {id ? (
-                        <>
-                          <Initials name={nameOf.get(id) ?? "?"} size="sm" />
-                          <span className="font-semibold truncate">{nameOf.get(id)}</span>
-                          {open && <span className="text-stone-light" aria-label="Remove">×</span>}
-                        </>
-                      ) : slot === 0 ? (
-                        "First person"
-                      ) : (
-                        "Second person"
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {initial.nominees.length > 8 && (
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search names…"
-                className="w-full rounded-full border border-stone-edge bg-parchment-soft px-5 py-3 text-sm text-ink placeholder:text-stone-light focus:outline-none focus:border-gold focus:bg-white"
-              />
-            )}
-
-            {initial.nominees.length === 0 ? (
-              <p className="text-center text-stone-mid py-8">The nominee list isn&rsquo;t ready yet — check back soon.</p>
-            ) : (
-              <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:max-h-[26rem] sm:overflow-y-auto sm:pr-1 sm:-mr-1">
-                {filtered.map((n) => (
-                  <NomineeButton key={n.id} nominee={n} selected={picks.includes(n.id)} disabled={!open} onClick={() => toggle(n.id)} />
-                ))}
-                {filtered.length === 0 && <li className="col-span-full text-center text-sm text-stone-light py-6">No one matches “{query}”.</li>}
-              </ul>
-            )}
+            <div className={award.pair ? "grid sm:grid-cols-2 gap-3" : ""}>
+              {Array.from({ length: needed }, (_, slot) => (
+                <NameField
+                  key={`${award.slug}-${slot}`}
+                  label={award.pair ? (slot === 0 ? "First person" : "Second person") : "Who should win?"}
+                  value={names[slot] ?? ""}
+                  onChange={(v) => setName(slot, v)}
+                  suggestions={initial.suggestions}
+                  disabled={!open}
+                  autoFocus={slot === 0 && !names[0]}
+                />
+              ))}
+            </div>
 
             {complete && (
               <label className="block">
@@ -319,7 +288,7 @@ function Ballot({ initial }: { initial: Ready }) {
             >
               ← Back
             </button>
-            {open && (picks.length > 0 || votes[award.slug]) && (
+            {open && (started || votes[award.slug]) && (
               <button type="button" onClick={clear} disabled={pending} className="text-xs text-stone-light hover:text-danger-earthen underline-offset-4 hover:underline">
                 Clear
               </button>
@@ -342,59 +311,135 @@ function Ballot({ initial }: { initial: Ready }) {
           </footer>
         </section>
       ) : (
-        <Summary votes={votes} nameOf={nameOf} open={open} onEdit={go} />
+        <Summary votes={votes} open={open} onEdit={go} />
       )}
     </div>
   );
 }
 
-function NomineeButton({
-  nominee,
-  selected,
+/**
+ * A name box that suggests as you type: members (people with a BURP account)
+ * first, then names others have typed. Any name can be typed in.
+ */
+function NameField({
+  label,
+  value,
+  onChange,
+  suggestions,
   disabled,
-  onClick,
+  autoFocus,
 }: {
-  nominee: AwardNominee;
-  selected: boolean;
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  suggestions: AwardSuggestion[];
   disabled: boolean;
-  onClick: () => void;
+  autoFocus?: boolean;
 }) {
+  const id = useId();
+  const [focused, setFocused] = useState(false);
+  const [active, setActive] = useState(0);
+
+  const q = value.trim().toLowerCase();
+  const matches = q
+    ? suggestions
+        .filter((s) => {
+          const n = s.name.toLowerCase();
+          return n.startsWith(q) || n.split(/\s+/).some((w) => w.startsWith(q)) || (q.length >= 3 && n.includes(q));
+        })
+        .filter((s) => s.name.toLowerCase() !== q)
+        .slice(0, 6)
+    : [];
+  const showList = focused && matches.length > 0 && !disabled;
+
+  function pick(name: string) {
+    onChange(name);
+    setActive(0);
+    setFocused(false);
+  }
+
   return (
-    <li>
-      <button
-        type="button"
-        onClick={onClick}
-        disabled={disabled && !selected}
-        aria-pressed={selected}
-        className={`w-full flex items-center gap-3 rounded-2xl border px-3 py-2.5 text-left transition-all ${
-          selected
-            ? "border-gold bg-gold-wash ring-2 ring-gold/40 shadow-sm"
-            : "border-stone-edge bg-white hover:border-gold-soft hover:bg-parchment-soft disabled:opacity-50 disabled:hover:bg-white"
-        }`}
-      >
-        <Initials name={nominee.name} />
-        <span className={`flex-1 truncate text-sm ${selected ? "font-semibold text-ink" : "text-ink"}`}>{nominee.name}</span>
-        <span
-          aria-hidden
-          className={`h-6 w-6 rounded-full flex items-center justify-center text-xs transition-all ${
-            selected ? "bg-gold text-white scale-100" : "border border-stone-edge scale-90"
+    <div className="relative">
+      <label htmlFor={id} className="block text-xs font-semibold text-stone-mid mb-1.5">
+        {label}
+      </label>
+      <div className="relative">
+        {value.trim() && (
+          <span className="absolute left-3 top-1/2 -translate-y-1/2">
+            <Initials name={value} size="sm" />
+          </span>
+        )}
+        <input
+          id={id}
+          value={value}
+          onChange={(e) => {
+            onChange(e.target.value);
+            setActive(0);
+            setFocused(true);
+          }}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
+          onKeyDown={(e) => {
+            if (!showList) return;
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              setActive((a) => (a + 1) % matches.length);
+            } else if (e.key === "ArrowUp") {
+              e.preventDefault();
+              setActive((a) => (a - 1 + matches.length) % matches.length);
+            } else if (e.key === "Enter") {
+              e.preventDefault();
+              pick(matches[active].name);
+            } else if (e.key === "Escape") {
+              setFocused(false);
+            }
+          }}
+          disabled={disabled}
+          autoFocus={autoFocus}
+          autoComplete="off"
+          role="combobox"
+          aria-expanded={showList}
+          aria-controls={`${id}-list`}
+          aria-autocomplete="list"
+          placeholder="Start typing a name…"
+          className={`w-full rounded-2xl border border-stone-edge bg-parchment-soft py-3.5 pr-4 text-base text-ink placeholder:text-stone-light focus:outline-none focus:border-gold focus:bg-white disabled:opacity-60 ${
+            value.trim() ? "pl-11" : "pl-4"
           }`}
+        />
+      </div>
+      {showList && (
+        <ul
+          id={`${id}-list`}
+          role="listbox"
+          className="absolute z-20 left-0 right-0 mt-1.5 rounded-2xl border border-stone-edge bg-white shadow-lg overflow-hidden"
         >
-          {selected && "✓"}
-        </span>
-      </button>
-    </li>
+          {matches.map((s, i) => (
+            <li key={s.name} role="option" aria-selected={i === active}>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => pick(s.name)}
+                onMouseEnter={() => setActive(i)}
+                className={`w-full flex items-center gap-3 px-3 py-2.5 text-left text-sm ${i === active ? "bg-gold-wash" : "bg-white"}`}
+              >
+                <Initials name={s.name} size="sm" />
+                <span className="flex-1 truncate text-ink">{s.name}</span>
+                {s.member && <span className="text-[10px] uppercase tracking-wider text-gold-deep">Member</span>}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 
 function Summary({
   votes,
-  nameOf,
   open,
   onEdit,
 }: {
   votes: Record<string, MyAwardVote>;
-  nameOf: Map<string, string>;
   open: boolean;
   onEdit: (i: number) => void;
 }) {
@@ -421,7 +466,7 @@ function Summary({
       <ul className="divide-y divide-parchment-deep">
         {AWARD_CATEGORIES.map((c, i) => {
           const v = votes[c.slug];
-          const names = v ? [v.nominee_id, v.partner_id].filter(Boolean).map((id) => nameOf.get(id!) ?? "Someone") : [];
+          const names = v ? [v.nominee, v.partner].filter(Boolean) : [];
           return (
             <li key={c.slug}>
               <button

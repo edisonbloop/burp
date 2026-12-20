@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { adminSetAwardVotingOpen } from "@/lib/awards-actions";
-import { AWARD_BY_SLUG, type AdminAwards } from "@/types/awards";
+import { adminMergeAwardName, adminSetAwardVotingOpen, adminUnmergeAwardName } from "@/lib/awards-actions";
+import { AWARD_BY_SLUG, type AdminAwardName, type AdminAwards } from "@/types/awards";
 
 const accent = { fontFamily: "var(--font-accent)" };
 const display = { fontFamily: "var(--font-display)" };
@@ -16,6 +16,30 @@ export default function AdminAwardsPanel({ awards }: { awards: AdminAwards }) {
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [showNames, setShowNames] = useState(false);
+
+  const nameByKey = new Map(awards.names.map((n) => [n.key, n]));
+  const flagged = awards.names.filter((n) => n.similar.length > 0);
+
+  function merge(from: AdminAwardName, intoKey: string) {
+    const into = nameByKey.get(intoKey);
+    if (!into || !confirm(`Count every vote for “${from.name}” as a vote for “${into.name}”? You can undo this.`)) return;
+    setError("");
+    start(async () => {
+      const res = await adminMergeAwardName(from.key, intoKey);
+      if (res.error) setError(res.error);
+      else router.refresh();
+    });
+  }
+
+  function unmerge(variantKey: string) {
+    setError("");
+    start(async () => {
+      const res = await adminUnmergeAwardName(variantKey);
+      if (res.error) setError(res.error);
+      else router.refresh();
+    });
+  }
 
   function setOpen(open: boolean) {
     if (!open && !confirm("Close voting? Members won't be able to vote or change votes.")) return;
@@ -74,9 +98,87 @@ export default function AdminAwardsPanel({ awards }: { awards: AdminAwards }) {
       {error && <p className="text-sm text-red-700">{error}</p>}
 
       <p className="text-sm text-stone-mid">
-        Nominees are everyone in People (CRM) who isn&rsquo;t marked Inactive. Members linked to a person in the CRM can&rsquo;t vote
-        for themselves. Results here are for admins only — keep them off the projector until the reveal.
+        Signed-in members type the names they vote for; people with BURP accounts are suggested first. Capitals, spaces and
+        punctuation are ignored when counting, so &ldquo;edison&rdquo; and &ldquo;Edison&rdquo; are the same — but &ldquo;Edison&rdquo;
+        and &ldquo;Edison Ade&rdquo; aren&rsquo;t until you merge them below. Results here are for admins only — keep them off
+        the projector until the reveal.
       </p>
+
+      <section className={`rounded-2xl border bg-white ${flagged.length ? "border-amber-300" : "border-stone-edge"}`}>
+        <button onClick={() => setShowNames((v) => !v)} className="w-full flex items-center justify-between px-5 py-4 text-left">
+          <span className="font-bold text-ink text-lg" style={display}>
+            Names voted for
+            <span className="ml-3 text-sm font-normal text-stone-mid" style={{ fontFamily: "var(--font-sans)" }}>
+              {awards.names.length} different
+              {flagged.length > 0 && (
+                <span className="ml-2 text-amber-700 font-semibold">· {flagged.length} might be the same person as another</span>
+              )}
+            </span>
+          </span>
+          <span className="text-stone-light">{showNames ? "▴" : "▾"}</span>
+        </button>
+        {showNames && (
+          <ul className="divide-y divide-parchment-deep border-t border-parchment-deep">
+            {awards.names.length === 0 && <li className="px-5 py-6 text-center text-sm text-stone-light">No votes yet.</li>}
+            {awards.names.map((n) => (
+              <li key={n.key} className={`px-5 py-3 text-sm ${n.similar.length ? "bg-amber-50/50" : ""}`}>
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="font-semibold text-ink">{n.name}</span>
+                  <span className="text-xs text-stone-light">
+                    {n.votes} vote{n.votes === 1 ? "" : "s"}
+                  </span>
+                  {n.spellings.length > 1 && (
+                    <span className="text-xs text-stone-mid">typed as {n.spellings.map((x) => `“${x}”`).join(", ")}</span>
+                  )}
+                  <select
+                    value=""
+                    onChange={(e) => merge(n, e.target.value)}
+                    disabled={pending}
+                    className="ml-auto px-3 py-1.5 rounded-full border border-stone-edge bg-white text-xs text-stone-mid"
+                    aria-label={`Merge ${n.name} into another name`}
+                  >
+                    <option value="">Same person as…</option>
+                    {n.similar.length > 0 && (
+                      <optgroup label="Looks similar">
+                        {n.similar.map((k) => (
+                          <option key={k} value={k}>
+                            {nameByKey.get(k)?.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    <optgroup label="Everyone">
+                      {awards.names
+                        .filter((o) => o.key !== n.key)
+                        .map((o) => (
+                          <option key={o.key} value={o.key}>
+                            {o.name}
+                          </option>
+                        ))}
+                    </optgroup>
+                  </select>
+                </div>
+                {n.mergedFrom.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-2 text-xs text-stone-mid">
+                    Merged in:
+                    {n.mergedFrom.map((k) => (
+                      <button
+                        key={k}
+                        onClick={() => unmerge(k)}
+                        disabled={pending}
+                        className="rounded-full border border-stone-edge px-2 py-0.5 hover:border-red-300 hover:text-red-700"
+                        title="Undo this merge"
+                      >
+                        {k} ×
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       <div className="grid gap-4 md:grid-cols-2">
         {awards.results.map((r) => {
