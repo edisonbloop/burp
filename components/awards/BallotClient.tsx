@@ -3,14 +3,16 @@
 import Link from "next/link";
 import { useEffect, useId, useRef, useState, useTransition } from "react";
 import { getSupabaseBrowserClient } from "@/lib/supabase-client";
-import { castAwardVote, clearAwardVote, getAwardBallot } from "@/lib/awards-actions";
+import { clearAwardChoice, getAwardBallot, nominateForAward, voteForFinalist } from "@/lib/awards-actions";
 import {
   AWARD_CATEGORIES,
   AWARD_NAME_MAX,
   AWARD_REASON_MAX,
   type AwardBallot,
+  type AwardPhase,
   type AwardSuggestion,
   type MyAwardVote,
+  type MyFinalistVote,
 } from "@/types/awards";
 import Initials from "./Initials";
 
@@ -49,11 +51,14 @@ export default function BallotClient() {
     return (
       <div className="text-center bg-white/70 border border-stone-edge rounded-[2rem] p-8 sm:p-12 shadow-sm">
         <h2 className="text-3xl sm:text-4xl font-bold text-ink mb-3" style={display}>
-          Sign in to vote
+          {ballot.phase === "nominating" ? "Sign in to nominate" : ballot.phase === "voting" ? "Sign in to vote" : "Voting has closed"}
         </h2>
         <p className="text-stone-mid max-w-sm mx-auto mb-8">
-          Voting is for BURP members, one ballot each. Nobody else sees who you voted for. New here? Creating an account takes
-          a minute.
+          {ballot.phase === "nominating"
+            ? "Nominations are open! BURP members nominate first, then vote on the shortlist. Nobody else sees who you nominate. New here? Creating an account takes a minute."
+            : ballot.phase === "voting"
+              ? "Voting is for BURP members, one ballot each. Nobody else sees who you voted for. New here? Creating an account takes a minute."
+              : "Thank you to everyone who took part. Winners are revealed on the night."}
         </p>
         <div className="flex flex-col sm:flex-row gap-3 justify-center max-w-md mx-auto">
           <Link
@@ -71,7 +76,7 @@ export default function BallotClient() {
             Create an account
           </Link>
         </div>
-        <p className="text-xs text-stone-light mt-6">You&rsquo;ll come straight back here to vote.</p>
+        <p className="text-xs text-stone-light mt-6">You&rsquo;ll come straight back here.</p>
       </div>
     );
   }
@@ -80,29 +85,44 @@ export default function BallotClient() {
 }
 
 function Ballot({ initial }: { initial: Ready }) {
-  const [votes, setVotes] = useState<Record<string, MyAwardVote>>(initial.votes);
-  const firstOpen = AWARD_CATEGORIES.findIndex((c) => !initial.votes[c.slug]);
-  // Start at the first unvoted award; a finished ballot opens on the summary.
-  const [index, setIndex] = useState(firstOpen === -1 ? TOTAL : firstOpen);
-  const draftFor = (i: number, v: Record<string, MyAwardVote>) => {
-    const saved = AWARD_CATEGORIES[i] && v[AWARD_CATEGORIES[i].slug];
-    return { names: [saved?.nominee ?? "", saved?.partner ?? ""], reason: saved?.reason ?? "" };
+  const nominating = initial.phase === "nominating";
+  const closed = initial.phase === "closed";
+  const verb = nominating ? "nominated" : "voted";
+  const [noms, setNoms] = useState<Record<string, MyAwardVote>>(initial.nominations);
+  const [votes, setVotes] = useState<Record<string, MyFinalistVote>>(initial.votes);
+  const has = (slug: string, n = noms, v = votes) => (nominating ? !!n[slug] : !!v[slug]);
+
+  const firstOpen = AWARD_CATEGORIES.findIndex((c) => !has(c.slug));
+  // Start at the first award not done yet; a finished ballot (or a closed one) opens on the summary.
+  const [index, setIndex] = useState(closed || firstOpen === -1 ? TOTAL : firstOpen);
+  const draftFor = (i: number, n: Record<string, MyAwardVote>, v: Record<string, MyFinalistVote>) => {
+    const slug = AWARD_CATEGORIES[i]?.slug;
+    const nom = slug ? n[slug] : undefined;
+    const vote = slug ? v[slug] : undefined;
+    return {
+      names: [nom?.nominee ?? "", nom?.partner ?? ""],
+      finalistId: vote?.finalistId ?? "",
+      reason: (nominating ? nom?.reason : vote?.reason) ?? "",
+    };
   };
-  const [names, setNames] = useState<string[]>(() => draftFor(index, initial.votes).names);
-  const [reason, setReason] = useState(() => draftFor(index, initial.votes).reason);
+  const [names, setNames] = useState<string[]>(() => draftFor(index, initial.nominations, initial.votes).names);
+  const [finalistId, setFinalistId] = useState(() => draftFor(index, initial.nominations, initial.votes).finalistId);
+  const [reason, setReason] = useState(() => draftFor(index, initial.nominations, initial.votes).reason);
   const [error, setError] = useState("");
   const [pending, start] = useTransition();
   const topRef = useRef<HTMLDivElement>(null);
 
-  const open = initial.open;
+  const open = !closed;
   const award = AWARD_CATEGORIES[index];
-  const voted = AWARD_CATEGORIES.filter((c) => votes[c.slug]).length;
+  const doneCount = AWARD_CATEGORIES.filter((c) => has(c.slug)).length;
+  const finalists = award ? initial.finalists[award.slug] ?? [] : [];
 
   // Move to an award, loading whatever was saved for it.
-  function go(i: number, v: Record<string, MyAwardVote> = votes) {
-    const d = draftFor(i, v);
+  function go(i: number, n = noms, v = votes) {
+    const d = draftFor(i, n, v);
     setIndex(i);
     setNames(d.names);
+    setFinalistId(d.finalistId);
     setReason(d.reason);
     setError("");
     topRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -111,8 +131,10 @@ function Ballot({ initial }: { initial: Ready }) {
   const needed = award?.pair ? 2 : 1;
   const typed = names.slice(0, needed).map((n) => n.trim().replace(/\s+/g, " "));
   const sameKey = (a: string, b: string) => a.toLowerCase().replace(/[^a-z0-9]/g, "") === b.toLowerCase().replace(/[^a-z0-9]/g, "");
-  const complete = typed.every((n) => n.replace(/[^a-zA-Z0-9]/g, "").length >= 2) && !(needed === 2 && sameKey(typed[0], typed[1]));
-  const started = typed.some((n) => n.length > 0);
+  const complete = nominating
+    ? typed.every((n) => n.replace(/[^a-zA-Z0-9]/g, "").length >= 2) && !(needed === 2 && sameKey(typed[0], typed[1]))
+    : !!finalistId && finalists.some((f) => f.id === finalistId);
+  const started = nominating ? typed.some((n) => n.length > 0) : !!finalistId;
 
   function setName(slot: number, value: string) {
     setError("");
@@ -124,56 +146,79 @@ function Ballot({ initial }: { initial: Ready }) {
     if (!open) return go(index + 1);
     if (!complete) {
       setError(
-        award.pair && typed[0] && typed[1] && sameKey(typed[0], typed[1])
-          ? "Type two different people."
-          : award.pair
-            ? "Type both names — or skip this one."
-            : "Type a name — or skip this one."
+        !nominating
+          ? "Pick someone — or skip this one."
+          : award.pair && typed[0] && typed[1] && sameKey(typed[0], typed[1])
+            ? "Type two different people."
+            : award.pair
+              ? "Type both names — or skip this one."
+              : "Type a name — or skip this one."
       );
       return;
     }
-    const saved = votes[award.slug];
-    const unchanged =
-      saved &&
-      [saved.nominee, saved.partner].filter(Boolean).map((n) => n!.toLowerCase()).sort().join() ===
-        typed.map((n) => n.toLowerCase()).sort().join() &&
-      (saved.reason ?? "") === reason.trim();
-    if (unchanged) return go(index + 1);
 
-    start(async () => {
-      const res = await castAwardVote(await token(), {
-        category: award.slug,
-        nominee: typed[0],
-        partner: typed[1] ?? null,
-        reason,
+    if (nominating) {
+      const saved = noms[award.slug];
+      const unchanged =
+        saved &&
+        [saved.nominee, saved.partner].filter(Boolean).map((n) => n!.toLowerCase()).sort().join() ===
+          typed.map((n) => n.toLowerCase()).sort().join() &&
+        (saved.reason ?? "") === reason.trim();
+      if (unchanged) return go(index + 1);
+      start(async () => {
+        const res = await nominateForAward(await token(), { category: award.slug, nominee: typed[0], partner: typed[1] ?? null, reason });
+        if (res.error) return setError(res.error);
+        const next = { ...noms, [award.slug]: { nominee: typed[0], partner: typed[1] ?? null, reason: reason.trim() || null } };
+        setNoms(next);
+        go(index + 1, next);
       });
-      if (res.error) return setError(res.error);
-      const next = { ...votes, [award.slug]: { nominee: typed[0], partner: typed[1] ?? null, reason: reason.trim() || null } };
-      setVotes(next);
-      go(index + 1, next);
-    });
+    } else {
+      const saved = votes[award.slug];
+      if (saved && saved.finalistId === finalistId && (saved.reason ?? "") === reason.trim()) return go(index + 1);
+      start(async () => {
+        const res = await voteForFinalist(await token(), { category: award.slug, finalistId, reason });
+        if (res.error) return setError(res.error);
+        const next = { ...votes, [award.slug]: { finalistId, reason: reason.trim() || null } };
+        setVotes(next);
+        go(index + 1, noms, next);
+      });
+    }
   }
 
   function clear() {
-    if (!award || !votes[award.slug]) return setNames(["", ""]);
-    start(async () => {
-      const res = await clearAwardVote(await token(), award.slug);
-      if (res.error) return setError(res.error);
-      setVotes((v) => {
-        const next = { ...v };
-        delete next[award.slug];
-        return next;
-      });
+    if (!award) return;
+    if (!has(award.slug)) {
       setNames(["", ""]);
+      setFinalistId("");
+      return;
+    }
+    start(async () => {
+      const res = await clearAwardChoice(await token(), award.slug);
+      if (res.error) return setError(res.error);
+      if (nominating) {
+        setNoms((v) => {
+          const next = { ...v };
+          delete next[award.slug];
+          return next;
+        });
+      } else {
+        setVotes((v) => {
+          const next = { ...v };
+          delete next[award.slug];
+          return next;
+        });
+      }
+      setNames(["", ""]);
+      setFinalistId("");
       setReason("");
     });
   }
 
   return (
     <div ref={topRef} className="scroll-mt-24 space-y-6">
-      {!open && (
+      {closed && (
         <div className="rounded-2xl border border-gold-soft bg-gold-wash px-5 py-4 text-sm text-ink text-center">
-          Voting has closed — thank you for taking part! Here&rsquo;s how you voted.
+          Voting has closed — thank you for taking part! Winners are revealed on the night.
         </div>
       )}
 
@@ -181,14 +226,14 @@ function Ballot({ initial }: { initial: Ready }) {
       <div className="bg-white/70 border border-stone-edge rounded-3xl p-5 sm:p-6 shadow-sm">
         <div className="flex items-baseline justify-between mb-3">
           <p className="text-[10px] font-bold tracking-[0.25em] uppercase text-stone-mid" style={accent}>
-            Your ballot
+            {nominating ? "Your nominations" : "Your ballot"}
           </p>
           <p className="text-sm text-stone-mid">
-            <span className="font-semibold text-ink">{voted}</span> of {TOTAL} voted
+            <span className="font-semibold text-ink">{doneCount}</span> of {TOTAL} {verb}
           </p>
         </div>
         <div className="h-1.5 rounded-full bg-parchment-deep overflow-hidden mb-4">
-          <div className="h-full bg-gold transition-all duration-500" style={{ width: `${(voted / TOTAL) * 100}%` }} />
+          <div className="h-full bg-gold transition-all duration-500" style={{ width: `${(doneCount / TOTAL) * 100}%` }} />
         </div>
         <div className="flex flex-wrap gap-1.5">
           {AWARD_CATEGORIES.map((c, i) => (
@@ -196,12 +241,12 @@ function Ballot({ initial }: { initial: Ready }) {
               key={c.slug}
               onClick={() => go(i)}
               title={c.title}
-              aria-label={`${c.title}${votes[c.slug] ? " (voted)" : ""}`}
+              aria-label={`${c.title}${has(c.slug) ? ` (${verb})` : ""}`}
               aria-current={i === index}
               className={`h-9 w-9 rounded-full text-base flex items-center justify-center transition-all border ${
                 i === index
                   ? "border-ink bg-ink scale-110 shadow"
-                  : votes[c.slug]
+                  : has(c.slug)
                     ? "border-gold-soft bg-gold-wash"
                     : "border-stone-edge bg-white opacity-60 hover:opacity-100"
               }`}
@@ -226,7 +271,7 @@ function Ballot({ initial }: { initial: Ready }) {
           <header className="px-6 sm:px-10 pt-8 sm:pt-10 pb-6 text-center border-b border-parchment-deep bg-gradient-to-b from-gold-wash/60 to-transparent">
             <p className="text-[10px] font-bold tracking-[0.3em] uppercase text-gold-deep mb-3" style={accent}>
               Award {index + 1} of {TOTAL}
-              {award.pair && " · Name a pair"}
+              {award.pair && (nominating ? " · Name a pair" : " · Pick a pair")}
             </p>
             <div className="text-4xl mb-2" aria-hidden>
               {award.emoji}
@@ -243,21 +288,66 @@ function Ballot({ initial }: { initial: Ready }) {
           </header>
 
           <div className="px-5 sm:px-10 py-6 space-y-5">
-            <div className={award.pair ? "grid sm:grid-cols-2 gap-3" : ""}>
-              {Array.from({ length: needed }, (_, slot) => (
-                <NameField
-                  key={`${award.slug}-${slot}`}
-                  label={award.pair ? (slot === 0 ? "First person" : "Second person") : "Who should win?"}
-                  value={names[slot] ?? ""}
-                  onChange={(v) => setName(slot, v)}
-                  suggestions={initial.suggestions}
-                  disabled={!open}
-                  autoFocus={slot === 0 && !names[0]}
-                />
-              ))}
-            </div>
+            {nominating ? (
+              <div className={award.pair ? "grid sm:grid-cols-2 gap-3" : ""}>
+                {Array.from({ length: needed }, (_, slot) => (
+                  <NameField
+                    key={`${award.slug}-${slot}`}
+                    label={award.pair ? (slot === 0 ? "First person" : "Second person") : "Who would you nominate?"}
+                    value={names[slot] ?? ""}
+                    onChange={(v) => setName(slot, v)}
+                    suggestions={initial.suggestions}
+                    disabled={!open}
+                    autoFocus={slot === 0 && !names[0]}
+                  />
+                ))}
+              </div>
+            ) : finalists.length === 0 ? (
+              <p className="text-center text-stone-mid py-6">There are no finalists for this award.</p>
+            ) : (
+              <div>
+                <p className="text-xs font-semibold text-stone-mid mb-2">
+                  {closed ? "The finalists" : `The finalists — pick ${award.pair ? "one pair" : "one"}`}
+                </p>
+                <ul className="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label={`${award.title} finalists`}>
+                  {finalists.map((f) => {
+                    const selected = f.id === finalistId;
+                    return (
+                      <li key={f.id}>
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          disabled={!open}
+                          onClick={() => {
+                            setError("");
+                            setFinalistId(f.id);
+                          }}
+                          className={`w-full flex items-center gap-3 rounded-2xl border-2 px-4 py-3.5 text-left transition-all ${
+                            selected ? "border-gold bg-gold-wash shadow-sm" : "border-stone-edge bg-white hover:border-gold-soft"
+                          } disabled:cursor-default`}
+                        >
+                          <span className="flex -space-x-2">
+                            {f.names.map((n) => (
+                              <Initials key={n} name={n} size="sm" />
+                            ))}
+                          </span>
+                          <span className="flex-1 font-semibold text-ink leading-snug">{f.names.join(" & ")}</span>
+                          <span
+                            className={`h-5 w-5 rounded-full border-2 flex items-center justify-center ${selected ? "border-gold bg-gold" : "border-stone-edge"}`}
+                            aria-hidden
+                          >
+                            {selected && <span className="h-2 w-2 rounded-full bg-white" />}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
 
-            {complete && (
+            {complete && open && (
               <label className="block">
                 <span className="block text-xs font-semibold text-stone-mid mb-1.5">
                   Why them? <span className="font-normal text-stone-light">— optional, may be read out anonymously on the night</span>
@@ -265,7 +355,6 @@ function Ballot({ initial }: { initial: Ready }) {
                 <textarea
                   value={reason}
                   onChange={(e) => setReason(e.target.value.slice(0, AWARD_REASON_MAX))}
-                  disabled={!open}
                   rows={2}
                   placeholder="One line is plenty"
                   className="w-full rounded-2xl border border-stone-edge bg-parchment-soft px-4 py-3 text-sm text-ink placeholder:text-stone-light focus:outline-none focus:border-gold focus:bg-white resize-none"
@@ -288,7 +377,7 @@ function Ballot({ initial }: { initial: Ready }) {
             >
               ← Back
             </button>
-            {open && (started || votes[award.slug]) && (
+            {open && (started || has(award.slug)) && (
               <button type="button" onClick={clear} disabled={pending} className="text-xs text-stone-light hover:text-danger-earthen underline-offset-4 hover:underline">
                 Clear
               </button>
@@ -311,7 +400,19 @@ function Ballot({ initial }: { initial: Ready }) {
           </footer>
         </section>
       ) : (
-        <Summary votes={votes} open={open} onEdit={go} />
+        <Summary
+          phase={initial.phase}
+          chosen={(slug) => {
+            if (nominating) {
+              const n = noms[slug];
+              return n ? [n.nominee, n.partner].filter(Boolean).join(" & ") : null;
+            }
+            const v = votes[slug];
+            const f = v && initial.finalists[slug]?.find((x) => x.id === v.finalistId);
+            return f ? f.names.join(" & ") : null;
+          }}
+          onEdit={go}
+        />
       )}
     </div>
   );
@@ -435,16 +536,19 @@ function NameField({
 }
 
 function Summary({
-  votes,
-  open,
+  phase,
+  chosen,
   onEdit,
 }: {
-  votes: Record<string, MyAwardVote>;
-  open: boolean;
+  phase: AwardPhase;
+  chosen: (slug: string) => string | null;
   onEdit: (i: number) => void;
 }) {
-  const voted = AWARD_CATEGORIES.filter((c) => votes[c.slug]).length;
-  const done = voted === TOTAL;
+  const nominating = phase === "nominating";
+  const closed = phase === "closed";
+  const verb = nominating ? "nominated" : "voted";
+  const count = AWARD_CATEGORIES.filter((c) => chosen(c.slug)).length;
+  const done = count === TOTAL;
 
   return (
     <section className="bg-white border border-stone-edge rounded-[2rem] shadow-sm overflow-hidden animate-[fadeUp_.35s_ease-out]">
@@ -453,20 +557,23 @@ function Summary({
           {done ? "🏆" : "📝"}
         </div>
         <h2 className="text-3xl sm:text-4xl font-bold text-vellum mb-2" style={display}>
-          {done ? "Your ballot is in" : `${voted} of ${TOTAL} awards voted`}
+          {done ? (nominating ? "Your nominations are in" : "Your ballot is in") : `${count} of ${TOTAL} awards ${verb}`}
         </h2>
         <p className="text-sm text-[#a9b3c2] max-w-sm mx-auto">
-          {!open
+          {closed
             ? "Voting has closed. See you at the anniversary celebration!"
-            : done
-              ? "Thank you! You can change any vote until voting closes. See you on the night."
-              : "Every vote is saved as you go. Tap any award to fill it in or change it."}
+            : nominating
+              ? done
+                ? "Thank you! You can change any nomination until nominations close. Then the most-nominated go to a vote."
+                : "Every nomination is saved as you go. Tap any award to fill it in or change it."
+              : done
+                ? "Thank you! You can change any vote until voting closes. See you on the night."
+                : "Every vote is saved as you go. Tap any award to fill it in or change it."}
         </p>
       </header>
       <ul className="divide-y divide-parchment-deep">
         {AWARD_CATEGORIES.map((c, i) => {
-          const v = votes[c.slug];
-          const names = v ? [v.nominee, v.partner].filter(Boolean) : [];
+          const name = chosen(c.slug);
           return (
             <li key={c.slug}>
               <button
@@ -481,11 +588,13 @@ function Summary({
                   <span className="block font-semibold text-ink truncate" style={display}>
                     {c.title}
                   </span>
-                  <span className={`block text-sm truncate ${v ? "text-gold-deep" : "text-stone-light italic"}`}>
-                    {v ? names.join(" & ") : "Not voted yet"}
+                  <span className={`block text-sm truncate ${name ? "text-gold-deep" : "text-stone-light italic"}`}>
+                    {name ?? (nominating ? "Not nominated yet" : "Not voted yet")}
                   </span>
                 </span>
-                <span className="text-xs text-stone-light">{open ? (v ? "Change" : "Vote") : "View"} →</span>
+                <span className="text-xs text-stone-light">
+                  {closed ? "View" : name ? "Change" : nominating ? "Nominate" : "Vote"} →
+                </span>
               </button>
             </li>
           );

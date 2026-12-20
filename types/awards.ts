@@ -91,19 +91,40 @@ export interface AwardSuggestion {
   member: boolean;
 }
 
+/** nominating → (admin shortlists) → voting → closed. */
+export type AwardPhase = "nominating" | "voting" | "closed";
+
+/** Someone's nomination for one award. */
 export interface MyAwardVote {
   nominee: string;
   partner: string | null;
   reason: string | null;
 }
 
+/** One person (or pair) on an award's shortlist. */
+export interface AwardFinalist {
+  id: string;
+  names: string[];
+}
+
+/** Someone's vote for one award. */
+export interface MyFinalistVote {
+  finalistId: string;
+  reason: string | null;
+}
+
 export type AwardBallot =
-  | { signedIn: false }
+  | { signedIn: false; phase: AwardPhase }
   | {
       signedIn: true;
-      open: boolean;
+      phase: AwardPhase;
+      /** Name suggestions while nominating. */
       suggestions: AwardSuggestion[];
-      votes: Record<string, MyAwardVote>;
+      nominations: Record<string, MyAwardVote>;
+      /** Shortlists by award slug (filled once voting opens). */
+      finalists: Record<string, AwardFinalist[]>;
+      votes: Record<string, MyFinalistVote>;
+      nominatorCount: number;
       voterCount: number;
     };
 
@@ -138,8 +159,14 @@ export interface AdminAwardName {
 }
 
 export interface AdminAwards {
-  open: boolean;
+  phase: AwardPhase;
+  nominatorCount: number;
   voterCount: number;
+  /** Nomination counts per award (typed names, merged). */
+  nominations: AwardResult[];
+  /** Shortlists by award slug. */
+  finalists: Record<string, AwardFinalist[]>;
+  /** Vote counts per award; standing keys are finalist ids. */
   results: AwardResult[];
   names: AdminAwardName[];
 }

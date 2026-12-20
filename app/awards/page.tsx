@@ -3,8 +3,8 @@ import SiteNav from "@/components/SiteNav";
 import BallotClient from "@/components/awards/BallotClient";
 
 export const metadata: Metadata = {
-  title: "The BURP Awards 2026 — Vote",
-  description: "Vote for the BURP Awards 2026, celebrating one year of the Berean Upper Room Platform.",
+  title: "The BURP Awards 2026",
+  description: "Nominate and vote for the BURP Awards 2026, celebrating one year of the Berean Upper Room Platform.",
   robots: { index: false, follow: false },
 };
 
@@ -39,8 +39,8 @@ export default function AwardsPage() {
             One Year. One Community. Growing Together in the Word.
           </p>
           <p className="text-sm text-[#a9b3c2] max-w-md mx-auto mt-6 leading-relaxed">
-            Fifteen awards, one vote each. Your ballot is private, and you can change your mind until voting closes. Winners are
-            revealed on the night.
+            First, nominate who you think deserves each award. The most-nominated go on a shortlist, and then everyone votes.
+            Your choices are private, and winners are revealed on the night.
           </p>
         </div>
       </section>
