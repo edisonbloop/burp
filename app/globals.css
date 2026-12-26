@@ -389,3 +389,26 @@ html { scroll-behavior: smooth; }
 @media (prefers-reduced-motion: reduce) {
   [class*="animate-[fadeUp"], [class*="animate-[award-"] { animation: none !important; }
 }
+
+/* ── Library ─────────────────────────────────────────────── */
+.library-prose { font-size: 1.125rem; overflow-wrap: break-word; }
+.library-prose h1 { font-size: 2.25rem; line-height: 1.15; }
+.library-prose h2 { font-size: 1.875rem; line-height: 1.2; }
+.library-prose h3 { font-size: 1.5rem; line-height: 1.25; }
+.library-prose > :first-child { margin-top: 0; }
+.library-prose blockquote { font-size: 1.375rem; line-height: 1.5; }
+.library-prose blockquote p { line-height: inherit; }
+.library-prose li p { margin-bottom: 0.25em; }
+.library-prose img,
+.tiptap-editor .ProseMirror img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 2em auto;
+  border-radius: 1rem;
+}
+.tiptap-editor .ProseMirror img { margin: 1em auto; cursor: pointer; }
+.tiptap-editor .ProseMirror img.ProseMirror-selectednode {
+  outline: 3px solid var(--color-gold);
+  outline-offset: 3px;
+}

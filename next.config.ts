@@ -1,5 +1,7 @@
 import type { NextConfig } from "next";
 
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+
 const nextConfig: NextConfig = {
   images: {
     remotePatterns: [
@@ -8,6 +10,10 @@ const nextConfig: NextConfig = {
         hostname: "img.youtube.com",
         pathname: "/vi/**",
       },
+      // Library covers, from our own storage bucket
+      ...(supabaseUrl
+        ? [new URL("/storage/v1/object/public/library/**", supabaseUrl)]
+        : []),
     ],
   },
   async redirects() {

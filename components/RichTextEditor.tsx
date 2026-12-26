@@ -1,15 +1,32 @@
 "use client";
 
-import { useEditor, EditorContent } from "@tiptap/react";
+import { useEditor, useEditorState, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
-import { useCallback, useEffect } from "react";
+import Image from "@tiptap/extension-image";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { isLibraryImage } from "@/lib/library-format";
+
+// Images pasted from other sites aren't ours to serve, so only uploaded ones are kept.
+const LibraryImage = Image.extend({
+  parseHTML() {
+    return [
+      {
+        tag: "img[src]",
+        getAttrs: (el) => (isLibraryImage(el.getAttribute("src") ?? "") ? null : false),
+      },
+    ];
+  },
+});
 
 interface Props {
   value: string;
   onChange: (html: string) => void;
   placeholder?: string;
   minHeight?: string;
+  /** Turns on images: uploads a file and resolves to its URL */
+  uploadImage?: (file: File) => Promise<string>;
+  onBusyChange?: (busy: boolean) => void;
 }
 
 const TOOLBAR_BTN =
@@ -20,7 +37,15 @@ export default function RichTextEditor({
   onChange,
   placeholder = "Write here…",
   minHeight = "200px",
+  uploadImage,
+  onBusyChange,
 }: Props) {
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const [imageError, setImageError] = useState("");
+  // The editor's paste/drop handlers are set once, so they reach the latest version through a ref
+  const addImagesRef = useRef<(files: File[], at?: number) => void>(() => {});
+
   const editor = useEditor({
     immediatelyRender: true,
     extensions: [
@@ -40,6 +65,7 @@ export default function RichTextEditor({
         },
       }),
       Placeholder.configure({ placeholder }),
+      ...(uploadImage ? [LibraryImage] : []),
     ],
     content: value || "",
     onUpdate: ({ editor }) => {
@@ -50,7 +76,55 @@ export default function RichTextEditor({
         class: "focus:outline-none",
         style: `min-height: ${minHeight}`,
       },
+      handlePaste: (_view, event) => {
+        const files = imagesIn(event.clipboardData);
+        // Word and Docs put a picture of the text on the clipboard too; prefer the text
+        if (!uploadImage || !files.length || event.clipboardData?.getData("text/plain")) return false;
+        addImagesRef.current(files);
+        return true;
+      },
+      handleDrop: (view, event, _slice, moved) => {
+        const files = imagesIn(event.dataTransfer);
+        if (!uploadImage || moved || !files.length) return false;
+        event.preventDefault();
+        addImagesRef.current(files, view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos);
+        return true;
+      },
     },
+  });
+
+  const addImages = async (files: File[], at?: number) => {
+    if (!editor || !uploadImage || uploading) return;
+    setImageError("");
+    setUploading(true);
+    onBusyChange?.(true);
+    try {
+      for (const file of files) {
+        const src = await uploadImage(file);
+        const pos = Math.min(at ?? editor.state.selection.to, editor.state.doc.content.size);
+        editor
+          .chain()
+          .focus()
+          .insertContentAt(pos, [{ type: "image", attrs: { src, alt: "" } }, { type: "paragraph" }])
+          .run();
+        at = undefined;
+      }
+    } catch (e) {
+      setImageError(e instanceof Error ? e.message : "Couldn't upload the image.");
+    } finally {
+      setUploading(false);
+      onBusyChange?.(false);
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  };
+  useEffect(() => {
+    addImagesRef.current = addImages;
+  });
+
+  const selectedImage = useEditorState({
+    editor,
+    selector: ({ editor }) =>
+      editor && uploadImage && editor.isActive("image") ? String(editor.getAttributes("image").alt ?? "") : null,
   });
 
   // Sync external value changes (e.g. form reset)
@@ -155,6 +229,28 @@ export default function RichTextEditor({
           <LinkIcon />
         </ToolbarButton>
 
+        {uploadImage && (
+          <>
+            <ToolbarButton
+              active={false}
+              onClick={() => fileRef.current?.click()}
+              title="Add image"
+              disabled={uploading}
+            >
+              <ImageIcon />
+            </ToolbarButton>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*"
+              multiple
+              className="hidden"
+              aria-label="Image file"
+              onChange={(e) => addImages(Array.from(e.target.files ?? []))}
+            />
+          </>
+        )}
+
         <Divider />
 
         {/* HR */}
@@ -187,10 +283,44 @@ export default function RichTextEditor({
         </div>
       </div>
 
+      {(uploading || imageError) && (
+        <p
+          role={imageError ? "alert" : "status"}
+          className={`px-5 py-2 text-sm border-b border-stone-edge ${imageError ? "text-danger-earthen" : "text-stone"}`}
+        >
+          {imageError || "Uploading image…"}
+        </p>
+      )}
+
+      {editor && selectedImage !== null && (
+        <div className="flex items-center gap-3 px-4 py-2 border-b border-stone-edge bg-gold-wash">
+          <input
+            type="text"
+            value={selectedImage}
+            onChange={(e) => editor.commands.updateAttributes("image", { alt: e.target.value })}
+            onKeyDown={(e) => e.key === "Enter" && e.preventDefault()}
+            aria-label="Image description"
+            placeholder="Describe this image for people who can't see it"
+            className="min-w-0 flex-1 rounded-lg border border-stone-edge bg-white px-3 py-2 text-sm text-ink placeholder:text-stone focus:outline-none focus:border-gold"
+          />
+          <button
+            type="button"
+            onClick={() => editor.chain().focus().deleteSelection().run()}
+            className="shrink-0 text-sm font-semibold text-danger-earthen hover:text-ink"
+          >
+            Remove
+          </button>
+        </div>
+      )}
+
       {/* Editor content */}
       <EditorContent editor={editor} />
     </div>
   );
+}
+
+function imagesIn(data: DataTransfer | null) {
+  return Array.from(data?.files ?? []).filter((f) => f.type.startsWith("image/"));
 }
 
 function ToolbarButton({
@@ -210,6 +340,7 @@ function ToolbarButton({
     <button
       type="button"
       title={title}
+      aria-label={title}
       disabled={disabled}
       onMouseDown={(e) => { e.preventDefault(); onClick(); }}
       className={`p-1.5 rounded text-sm font-semibold transition-colors disabled:opacity-30 disabled:cursor-not-allowed ${
@@ -279,6 +410,16 @@ function LinkIcon() {
     <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
       <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
       <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+    </svg>
+  );
+}
+
+function ImageIcon() {
+  return (
+    <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <circle cx="8.5" cy="9.5" r="1.5" />
+      <path d="M21 16l-5-5-9 9" />
     </svg>
   );
 }

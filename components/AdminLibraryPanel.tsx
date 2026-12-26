@@ -7,6 +7,7 @@ import {
   adminUpdateLibraryFeatured,
   adminDeleteLibraryItem,
 } from "@/lib/admin-talk-actions";
+import { isRichHtml } from "@/lib/library-format";
 import type { LibraryItem } from "@/types/library";
 
 const TYPE_LABELS: Record<string, string> = {
@@ -192,9 +193,21 @@ export default function AdminLibraryPanel({ items }: { items: LibraryItem[] }) {
                   <p className="text-xs font-bold text-stone uppercase tracking-widest mb-3" style={{ fontFamily: "var(--font-accent)" }}>
                     Content Preview
                   </p>
-                  <p className="text-base text-ink leading-relaxed whitespace-pre-wrap line-clamp-12">
-                    {item.content}
-                  </p>
+                  {item.cover_url && (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={item.cover_url} alt="Cover" className="mb-4 max-h-64 rounded-xl" />
+                  )}
+                  {isRichHtml(item.content) ? (
+                    // Sanitized on the server in app/admin/page.tsx
+                    <div
+                      className="burp-prose max-h-[32rem] overflow-y-auto text-ink [&_img]:max-h-64 [&_img]:rounded-xl [&_img]:my-4"
+                      dangerouslySetInnerHTML={{ __html: item.content }}
+                    />
+                  ) : (
+                    <p className="max-h-[32rem] overflow-y-auto text-base text-ink leading-relaxed whitespace-pre-wrap">
+                      {item.content}
+                    </p>
+                  )}
                   <p className="text-sm text-stone-light mt-4">
                     Submitted{" "}
                     {new Date(item.created_at).toLocaleDateString("en-US", {

@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { getSupabaseBrowserClient } from "@/lib/supabase-client";
 import { getLibraryItemById, getTopics } from "@/lib/library-actions";
+import SiteNav from "@/components/SiteNav";
 import LibrarySubmitForm from "@/components/LibrarySubmitForm";
 import type { LibraryItem, Topic } from "@/types/library";
 
@@ -81,41 +82,20 @@ export default function EditLibraryItemPage() {
   if (!item) return null;
 
   return (
-    <main className="min-h-screen bg-vellum">
-      {/* Top bar */}
-      <div className="w-full bg-parchment-soft border-b border-stone-edge py-4 px-4 sm:px-6">
-        <div className="max-w-3xl mx-auto flex items-center justify-between">
-          <Link
-            href="/dashboard"
-            className="text-xs font-bold tracking-widest text-stone uppercase hover:text-ink transition-colors"
-            style={{ fontFamily: "var(--font-accent)" }}
-          >
-            ← Dashboard
-          </Link>
-          <span
-            className="text-xs font-bold tracking-widest text-gold-deep uppercase"
-            style={{ fontFamily: "var(--font-accent)" }}
-          >
-            Editing piece
-          </span>
-        </div>
-      </div>
-
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 py-10">
+    <main className="min-h-screen bg-vellum text-ink">
+      <SiteNav />
+      <div className="max-w-3xl mx-auto px-4 sm:px-6 pt-8 sm:pt-12 pb-24">
+        <Link href="/dashboard" className="text-sm text-stone hover:text-ink transition-colors">
+          ← Dashboard
+        </Link>
         <h1
-          className="text-3xl font-bold text-ink mb-1"
+          className="mt-4 mb-3 text-5xl font-bold tracking-tight leading-none"
           style={{ fontFamily: "var(--font-display)" }}
         >
           Edit your piece
         </h1>
-        <p className="text-sm text-stone-mid mb-8">
-          After saving, your edits will go back to pending admin review before they&rsquo;re live again.
-        </p>
-
-        <LibrarySubmitForm
-          initialTopics={topics}
-          editItem={item}
-        />
+        <p className="text-stone mb-8">Saving takes it offline until an admin approves the new version.</p>
+        <LibrarySubmitForm initialTopics={topics} editItem={item} />
       </div>
     </main>
   );

@@ -1,170 +1,73 @@
 import { ImageResponse } from "next/og";
 import { getLibraryItemById } from "@/lib/library-actions";
+import { coverOf, excerptOf, typeInfo } from "@/lib/library-format";
 
 export const runtime = "nodejs";
-export const alt = "BURP Content Library";
+export const alt = "BURP Library";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 
-const TYPE_LABELS: Record<string, string> = {
-  poems: "Poem",
-  "write-ups": "Write-Up",
-  "long-messages": "Long Message",
-  videos: "Video",
-  others: "Other",
-};
+/** The cover as a data URL, or null if it can't be fetched or drawn (WebP isn't supported here). */
+async function loadCover(url: string | null) {
+  if (!url) return null;
+  try {
+    const res = await fetch(url);
+    const type = res.headers.get("content-type") ?? "";
+    if (!res.ok || !/^image\/(jpeg|png)/.test(type)) return null;
+    return `data:${type};base64,${Buffer.from(await res.arrayBuffer()).toString("base64")}`;
+  } catch {
+    return null;
+  }
+}
 
-export default async function OGImage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
+export default async function OGImage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const item = await getLibraryItemById(id);
 
-  const title = item?.title ?? "BURP Content Library";
-  const author = item?.author || "Anonymous";
-  const topic = item?.topic ?? "";
-  const typeLabel = item ? (TYPE_LABELS[item.type] ?? item.type) : "";
-  const excerpt = item
-    ? (item.excerpt || item.content).slice(0, 180) + ((item.content.length > 180) ? "…" : "")
-    : "Berean Upper Room Platform";
+  const rawTitle = item?.title ?? "BURP Library";
+  const title = rawTitle.length > 110 ? rawTitle.slice(0, 107).trimEnd() + "…" : rawTitle;
+  const label = item ? `${typeInfo(item.type).singular} on ${item.topic}` : "Berean Upper Room Platform";
+  const cover = item ? await loadCover(coverOf(item)) : null;
+  const excerpt = item ? excerptOf(item, title.length > 60 ? 110 : 170) : "";
+  const width = cover ? 660 : 1200;
+  const base = cover ? 54 : 76;
+  const fontSize = title.length > 80 ? base * 0.68 : title.length > 45 ? base * 0.82 : base;
 
   return new ImageResponse(
     (
-      <div
-        style={{
-          width: "1200px",
-          height: "630px",
-          display: "flex",
-          flexDirection: "column",
-          background: "#F7F3EA",
-          position: "relative",
-          fontFamily: "serif",
-        }}
-      >
-        {/* Gold top border */}
-        <div style={{ width: "100%", height: "6px", background: "linear-gradient(90deg, #B8924A, #E8C9A0, #B8924A)", display: "flex" }} />
-
-        {/* Main content area */}
+      <div style={{ width: "100%", height: "100%", display: "flex", background: "#FBF8F1" }}>
         <div
           style={{
-            flex: 1,
+            width,
+            height: "100%",
             display: "flex",
             flexDirection: "column",
-            padding: "60px 80px 50px",
             justifyContent: "space-between",
+            padding: cover ? "56px 48px" : "64px 80px",
           }}
         >
-          {/* Top row: type badge + BURP brand */}
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            {typeLabel ? (
-              <div
-                style={{
-                  background: "#F1ECE0",
-                  border: "1px solid #D6CCB8",
-                  borderRadius: "999px",
-                  padding: "6px 18px",
-                  fontSize: "13px",
-                  fontWeight: 700,
-                  color: "#8E6F33",
-                  letterSpacing: "0.12em",
-                  textTransform: "uppercase",
-                  display: "flex",
-                }}
-              >
-                {typeLabel}
+          <div style={{ display: "flex", fontSize: 26, color: "#8E6F33" }}>{label}</div>
+          <div style={{ display: "flex", flexDirection: "column" }}>
+            <div style={{ display: "flex", fontSize, fontWeight: 700, color: "#1A1714", lineHeight: 1.12, letterSpacing: "-0.02em" }}>
+              {title}
+            </div>
+            {excerpt && !cover && (
+              <div style={{ display: "flex", marginTop: 28, fontSize: 28, color: "#6B5F50", lineHeight: 1.45 }}>
+                {excerpt}
               </div>
-            ) : (
-              <div style={{ display: "flex" }} />
             )}
-            <div
-              style={{
-                fontSize: "15px",
-                fontWeight: 700,
-                color: "#A89A85",
-                letterSpacing: "0.18em",
-                textTransform: "uppercase",
-                display: "flex",
-              }}
-            >
-              BURP · Berean Upper Room Platform
-            </div>
           </div>
-
-          {/* Title */}
-          <div
-            style={{
-              fontSize: title.length > 50 ? "52px" : "64px",
-              fontWeight: 700,
-              color: "#1A1714",
-              lineHeight: 1.15,
-              maxWidth: "900px",
-              display: "flex",
-            }}
-          >
-            {title}
-          </div>
-
-          {/* Excerpt */}
-          <div
-            style={{
-              fontSize: "22px",
-              color: "#6B5F50",
-              lineHeight: 1.6,
-              maxWidth: "860px",
-              display: "flex",
-              fontStyle: "italic",
-            }}
-          >
-            {excerpt}
-          </div>
-
-          {/* Bottom row: author + topic */}
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-              <div
-                style={{
-                  width: "36px",
-                  height: "2px",
-                  background: "#B8924A",
-                  display: "flex",
-                }}
-              />
-              <div
-                style={{
-                  fontSize: "16px",
-                  color: "#6B5F50",
-                  fontWeight: 600,
-                  display: "flex",
-                }}
-              >
-                {author}
-              </div>
-            </div>
-            {topic ? (
-              <div
-                style={{
-                  background: "#F5E9D2",
-                  border: "1px solid #D6CCB8",
-                  borderRadius: "999px",
-                  padding: "6px 18px",
-                  fontSize: "14px",
-                  color: "#8E6F33",
-                  fontWeight: 600,
-                  display: "flex",
-                }}
-              >
-                {topic}
-              </div>
-            ) : null}
+          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 26, color: "#1A1714" }}>
+            <div style={{ display: "flex" }}>{item?.author || "Anonymous"}</div>
+            <div style={{ display: "flex", color: "#6B5F50" }}>burp.ink</div>
           </div>
         </div>
-
-        {/* Gold bottom border */}
-        <div style={{ width: "100%", height: "6px", background: "linear-gradient(90deg, #B8924A, #E8C9A0, #B8924A)", display: "flex" }} />
+        {cover && (
+          // eslint-disable-next-line jsx-a11y/alt-text
+          <img src={cover} width={540} height={630} style={{ objectFit: "cover" }} />
+        )}
       </div>
     ),
-    { ...size }
+    size
   );
 }

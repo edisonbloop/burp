@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
-  title: "Spiritual Content Library — BURP",
-  description: "Poems, reflections, devotions, and teachings submitted by the Berean community.",
+  title: "Library — BURP",
+  description: "Teachings, reflections, poems and videos from the BURP community.",
 };
 
 export default function Layout({ children }: { children: React.ReactNode }) {

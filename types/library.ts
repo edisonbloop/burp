@@ -15,6 +15,8 @@ export interface LibraryItem {
   user_id?: string | null;
   /** Link to original publication if the piece was published elsewhere first */
   source_url?: string | null;
+  /** Optional cover image, in the "library" storage bucket */
+  cover_url?: string | null;
   /** Page view count */
   view_count?: number;
 }
@@ -32,5 +34,6 @@ export interface LibraryItemFormData {
   author?: string;
   topic: string;
   sourceUrl?: string;
-  userId?: string;
+  /** undefined = leave as is, null = remove */
+  coverUrl?: string | null;
 }

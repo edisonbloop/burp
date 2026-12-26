@@ -2,6 +2,7 @@ import { isAdminSession } from "@/lib/admin-session";
 import { getAdminStones } from "@/lib/actions";
 import { getSupabase } from "@/lib/supabase";
 import { getLibraryItems } from "@/lib/library-actions";
+import { sanitizeContent } from "@/lib/library-sanitize";
 import { getAdminSharehouseNeeds } from "@/lib/sharehouse-actions";
 import { getAdminBulletinPosts } from "@/lib/bulletin-actions";
 import { getFacilitationTimetable } from "@/lib/timetable-actions";
@@ -170,7 +171,7 @@ export default async function AdminPage() {
         <AdminTabs
           stones={stones}
           plans={plans}
-          libraryItems={libraryItems}
+          libraryItems={libraryItems.map((i) => ({ ...i, content: sanitizeContent(i.content) }))}
           sharehouseNeeds={sharehouseNeeds}
           bulletinPosts={bulletinPosts}
           timetable={timetable}

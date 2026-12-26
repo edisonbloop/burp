@@ -5,6 +5,9 @@ import Link from "next/link";
 import { createLibraryItem, createTopic, updateLibraryItem } from "@/lib/library-actions";
 import { getSupabaseBrowserClient } from "@/lib/supabase-client";
 import RichTextEditor from "@/components/RichTextEditor";
+import CoverPicker from "@/components/library/CoverPicker";
+import { uploadImage } from "@/components/library/uploadImage";
+import { LIBRARY_TYPES, htmlToPlain, isRichHtml, plainToHtml, videoDescription as descriptionOf } from "@/lib/library-format";
 import type { Topic, LibraryType, LibraryItem } from "@/types/library";
 
 interface LibrarySubmitFormProps {
@@ -15,53 +18,19 @@ interface LibrarySubmitFormProps {
   editItem?: LibraryItem;
 }
 
-// Per-type editor config
-const TYPE_EDITOR: Record<
-  LibraryType,
-  {
-    label: string;
-    contentLabel: string;
-    placeholder: string;
-    hint: string;
-    isVideo: boolean;
-  }
-> = {
-  poems: {
-    label: "Poem",
-    contentLabel: "Poem Text",
-    placeholder: "Write your poem here…\n\nEach line you write becomes a line of the poem.\nUse a blank line between stanzas.",
-    hint: "Line breaks are preserved exactly — write it as you want it read.",
-    isVideo: false,
-  },
-  "write-ups": {
-    label: "Write-Up / Reflection",
-    contentLabel: "Write-Up Content",
-    placeholder: "Write your reflection or devotional here…\n\nUse a blank line between paragraphs.",
-    hint: "Blank lines become paragraph breaks. Single Enter within a paragraph is fine too.",
-    isVideo: false,
-  },
-  "long-messages": {
-    label: "Long Message / Sermon",
-    contentLabel: "Message Content",
-    placeholder: "Paste or type the message here…\n\nUse a blank line between sections or paragraphs.",
-    hint: "Good for full sermon transcripts, teachings, or extended letters. Paragraphs split on blank lines.",
-    isVideo: false,
-  },
-  videos: {
-    label: "Video",
-    contentLabel: "YouTube Link",
-    placeholder: "https://www.youtube.com/watch?v=…  or  https://youtu.be/…",
-    hint: "Paste the full YouTube video URL. We'll embed it so others can watch directly.",
-    isVideo: true,
-  },
-  others: {
-    label: "Other Material",
-    contentLabel: "Content",
-    placeholder: "Paste or type your content here…",
-    hint: "Anything that doesn't fit the other categories — quotes, outlines, notes, etc.",
-    isVideo: false,
-  },
+const PLACEHOLDER: Record<LibraryType, string> = {
+  "long-messages": "Write or paste the full message here…",
+  "write-ups": "Write your reflection here…",
+  poems: "Write your poem here.\nLine breaks stay exactly as you type them.",
+  videos: "https://www.youtube.com/watch?v=…",
+  others: "A quote, a short prayer, some notes…",
 };
+
+const LABEL = "block text-sm font-semibold text-ink mb-2";
+const FIELD =
+  "w-full h-12 px-4 rounded-xl border border-stone-edge bg-white text-base text-ink placeholder:text-stone focus:outline-none focus:border-gold focus:ring-1 focus:ring-gold transition";
+
+const isRichType = (type: LibraryType) => type !== "poems" && type !== "videos";
 
 export default function LibrarySubmitForm({
   initialTopics,
@@ -76,20 +45,27 @@ export default function LibrarySubmitForm({
     ? (editItem.content.split("\n")[0] ?? "")
     : "";
   const editVideoDesc = editItem?.type === "videos"
-    ? editItem.content.split("\n").slice(2).join("\n").trim()
+    ? descriptionOf(editItem.content)
     : "";
 
   const [type, setType] = useState<LibraryType>(() => {
     // Use || not ?? so empty strings fall through to the default
-    const candidate = (editItem?.type || initialType || "poems") as LibraryType;
-    return TYPE_EDITOR[candidate] ? candidate : "poems";
+    const candidate = (editItem?.type || initialType) as LibraryType;
+    return LIBRARY_TYPES.some((t) => t.id === candidate) ? candidate : "write-ups";
   });
   const [title, setTitle] = useState(editItem?.title ?? "");
   const [author, setAuthor] = useState(editItem?.author ?? "");
   const [topic, setTopic] = useState(editItem?.topic ?? initialTopic ?? "");
-  const [content, setContent] = useState(
-    editItem?.type === "videos" ? editVideoUrl : (editItem?.content ?? "")
-  );
+  const [content, setContent] = useState(() => {
+    if (!editItem) return "";
+    if (editItem.type === "videos") return editVideoUrl;
+    // Older pieces are plain text; convert so the rich editor keeps their line breaks
+    return isRichType(editItem.type) ? plainToHtml(editItem.content) : editItem.content;
+  });
+  const [coverUrl, setCoverUrl] = useState<string | null>(editItem?.cover_url ?? null);
+  const [coverBusy, setCoverBusy] = useState(false);
+  const [editorBusy, setEditorBusy] = useState(false);
+  const uploading = coverBusy || editorBusy;
   const [videoDescription, setVideoDescription] = useState(editVideoDesc);
 
   const [topics, setTopics] = useState<Topic[]>(initialTopics);
@@ -99,13 +75,12 @@ export default function LibrarySubmitForm({
   const [isAddingTopic, setIsAddingTopic] = useState(false);
 
   const [sourceUrl, setSourceUrl] = useState(editItem?.source_url ?? "");
-  const [userId, setUserId] = useState<string | null>(null);
+  const [signedIn, setSignedIn] = useState(false);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
   const [isSuccess, setIsSuccess] = useState(false);
   const [fetchingTitle, setFetchingTitle] = useState(false);
-  const [signedInName, setSignedInName] = useState<string | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Pre-fill author from the signed-in Burp It profile
@@ -118,16 +93,15 @@ export default function LibrarySubmitForm({
         .select("full_name")
         .eq("id", session.user.id)
         .single();
-      setUserId(session.user.id);
+      setSignedIn(true);
       const name = profile?.full_name || session.user.email || null;
       if (name) {
-        setSignedInName(name);
         setAuthor((prev) => prev || name); // only fill if field is still empty
       }
     });
   }, []);
 
-  const editor = TYPE_EDITOR[type];
+  const isVideo = type === "videos";
 
   // Auto-fetch YouTube title via the public oEmbed API (no API key needed)
   async function fetchYouTubeTitle(url: string) {
@@ -156,9 +130,12 @@ export default function LibrarySubmitForm({
     debounceRef.current = setTimeout(() => fetchYouTubeTitle(val), 600);
   }
 
-  // When switching types, clear the content so a video URL doesn't stay in a poem textarea
+  // Carry the writing across when the type changes, unless a video link is involved
   function handleTypeChange(next: LibraryType) {
-    if (TYPE_EDITOR[next].isVideo !== editor.isVideo) setContent("");
+    if (next === type) return;
+    if (next === "videos" || isVideo) setContent("");
+    else if (isRichType(next)) setContent(plainToHtml(content));
+    else if (isRichHtml(content)) setContent(htmlToPlain(content));
     setType(next);
   }
 
@@ -195,41 +172,39 @@ export default function LibrarySubmitForm({
     setSubmitError("");
 
     if (!title.trim()) { setSubmitError("Title is required"); return; }
-    if (!topic) { setSubmitError("Please select or suggest a topic category"); return; }
-    const isEmptyRich = content === "<p></p>" || content === "";
+    if (!topic) { setSubmitError("Please choose a topic"); return; }
+    const isEmptyRich = isRichHtml(content) && !htmlToPlain(content) && !content.includes("<img");
     if (!content.trim() || isEmptyRich) {
-      setSubmitError(editor.isVideo ? "YouTube link is required" : "Content is required");
+      setSubmitError(isVideo ? "YouTube link is required" : "Please write something first");
       return;
     }
-    if (editor.isVideo && !content.includes("youtube.com") && !content.includes("youtu.be")) {
+    if (isVideo && !content.includes("youtube.com") && !content.includes("youtu.be")) {
       setSubmitError("Please enter a valid YouTube URL (youtube.com or youtu.be)");
       return;
     }
 
     // For videos, store URL in content and optional description as excerpt hint
-    const finalContent = editor.isVideo
+    const finalContent = isVideo
       ? content.trim() + (videoDescription.trim() ? `\n\n${videoDescription.trim()}` : "")
       : content;
 
     setIsSubmitting(true);
+    const { data: { session } } = await getSupabaseBrowserClient().auth.getSession();
+    const token = session?.access_token ?? null;
+    const cover = isVideo ? null : coverUrl;
+    const payload = {
+      type,
+      title,
+      author: author.trim() || undefined,
+      topic,
+      content: finalContent,
+      sourceUrl: sourceUrl.trim() || undefined,
+      // Only sent when it changed
+      coverUrl: cover === (editItem?.cover_url ?? null) ? undefined : cover,
+    };
     const response = isEditing
-      ? await updateLibraryItem(editItem!.id, userId!, {
-          type,
-          title,
-          author: author.trim() || undefined,
-          topic,
-          content: finalContent,
-          sourceUrl: sourceUrl.trim() || undefined,
-        })
-      : await createLibraryItem({
-          type,
-          title,
-          author: author.trim() || undefined,
-          topic,
-          content: finalContent,
-          sourceUrl: sourceUrl.trim() || undefined,
-          userId: userId || undefined,
-        });
+      ? await updateLibraryItem(editItem.id, payload, token)
+      : await createLibraryItem(payload, token);
     setIsSubmitting(false);
 
     if (response.error) {
@@ -240,49 +215,42 @@ export default function LibrarySubmitForm({
   };
 
   if (isSuccess) {
+    const secondary =
+      "inline-flex h-12 items-center justify-center rounded-full border border-stone-edge px-6 text-sm font-semibold text-ink hover:border-gold transition-colors";
+    const primary =
+      "inline-flex h-12 items-center justify-center rounded-full bg-ink px-6 text-sm font-semibold text-vellum hover:bg-gold-deep transition-colors";
     return (
-      <div className="flex flex-col items-center justify-center py-16 px-4 text-center max-w-xl mx-auto">
-        <div className="text-3xl text-gold-deep mb-6">★</div>
-        <h2
-          className="text-3xl font-bold text-ink mb-4"
-          style={{ fontFamily: "var(--font-display)" }}
-        >
-          {isEditing ? "Changes saved" : editor.isVideo ? "Video submitted!" : "Spiritual writing shared"}
+      <div className="py-16 text-center max-w-md mx-auto" role="status">
+        <h2 className="text-4xl font-bold text-ink mb-3" style={{ fontFamily: "var(--font-display)" }}>
+          {isEditing ? "Changes saved" : "Thank you for sharing"}
         </h2>
-        <p className="text-stone-mid text-xs leading-relaxed mb-8 max-w-md">
-          {isEditing
-            ? "Your edits have been saved and are now pending admin review before they go live again."
-            : "Your contribution has been received and is pending admin review before going live in the library."}
+        <p className="text-stone leading-relaxed mb-8">
+          An admin will review {isEditing ? "your changes" : "your piece"} before {isEditing ? "they go" : "it goes"} live
+          in the library.
         </p>
-        <div className="flex items-center justify-center gap-1.5 mb-8 text-stone-light">
-          <span className="w-1 h-1 rounded-full bg-current" />
-          <span className="w-1.5 h-1.5 rounded-full bg-current" />
-          <span className="w-1 h-1 rounded-full bg-current" />
-        </div>
-        <div className="flex flex-col sm:flex-row gap-4 w-full justify-center">
+        <div className="flex flex-col sm:flex-row gap-3 justify-center">
           {isEditing ? (
-            <Link
-              href="/dashboard"
-              className="px-6 py-3 rounded-full bg-ink hover:bg-stone text-vellum font-semibold text-xs tracking-wider transition-all duration-140 text-center"
-              style={{ fontFamily: "var(--font-accent)" }}
-            >
-              Back to Dashboard
+            <Link href="/dashboard" className={primary}>
+              Back to dashboard
             </Link>
           ) : (
             <>
               <button
-                onClick={() => { setTitle(""); setAuthor(""); setContent(""); setVideoDescription(""); setIsSuccess(false); }}
-                className="px-6 py-3 rounded-full border border-stone-edge text-stone hover:border-gold hover:text-ink font-semibold text-xs tracking-wider transition-all duration-140"
-                style={{ fontFamily: "var(--font-accent)" }}
+                type="button"
+                onClick={() => {
+                  setTitle("");
+                  setContent("");
+                  setCoverUrl(null);
+                  setSourceUrl("");
+                  setVideoDescription("");
+                  setIsSuccess(false);
+                }}
+                className={secondary}
               >
-                Submit Another
+                Share another
               </button>
-              <Link
-                href={`/library/type/${type}`}
-                className="px-6 py-3 rounded-full bg-ink hover:bg-stone text-vellum font-semibold text-xs tracking-wider transition-all duration-140 text-center"
-                style={{ fontFamily: "var(--font-accent)" }}
-              >
-                View Collection
+              <Link href="/library" className={primary}>
+                Back to the library
               </Link>
             </>
           )}
@@ -291,298 +259,243 @@ export default function LibrarySubmitForm({
     );
   }
 
+  const titleField = (
+    <div>
+      <label htmlFor="submit-title" className={LABEL}>
+        Title {fetchingTitle && <span className="font-normal text-stone">Fetching from YouTube…</span>}
+      </label>
+      <input
+        id="submit-title"
+        type="text"
+        value={title}
+        onChange={(e) => setTitle(e.target.value)}
+        placeholder={isVideo ? "Fills in from the link" : "Give it a title"}
+        required
+        className="w-full h-14 px-4 rounded-xl border border-stone-edge bg-white text-2xl font-bold text-ink placeholder:font-normal placeholder:text-stone focus:outline-none focus:border-gold focus:ring-1 focus:ring-gold transition"
+        style={{ fontFamily: "var(--font-display)" }}
+      />
+    </div>
+  );
+
   return (
-    <form onSubmit={handleSubmit} className="space-y-8 max-w-2xl mx-auto p-1">
-      {submitError && (
-        <div className="text-xs text-red-700 bg-red-50 border border-red-200/60 rounded-2xl px-5 py-4 leading-relaxed">
-          <span className="font-bold uppercase tracking-wider block mb-1">Submission Interrupted</span>
-          {submitError}
-        </div>
+    <form onSubmit={handleSubmit} className="space-y-8">
+      {/* What kind of piece */}
+      {!isEditing && (
+        <fieldset>
+          <legend className={LABEL}>What are you sharing?</legend>
+          <div className="flex flex-wrap gap-2">
+            {LIBRARY_TYPES.map((t) => (
+              <label
+                key={t.id}
+                className={`flex h-11 cursor-pointer items-center rounded-full border px-5 text-sm font-medium transition-colors has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-gold ${
+                  type === t.id
+                    ? "border-ink bg-ink text-vellum"
+                    : "border-stone-edge bg-white text-stone hover:border-gold hover:text-ink"
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="type"
+                  value={t.id}
+                  checked={type === t.id}
+                  onChange={() => handleTypeChange(t.id)}
+                  disabled={uploading}
+                  className="sr-only"
+                />
+                {t.id === "others" ? "Something else" : t.singular}
+              </label>
+            ))}
+          </div>
+          <p className="mt-2 text-sm text-stone">{LIBRARY_TYPES.find((t) => t.id === type)?.desc}</p>
+        </fieldset>
       )}
 
-      {/* Row: Content Type & Author */}
-      <div className="grid gap-6 sm:grid-cols-2">
+      {isVideo ? (
+        <>
+          <div>
+            <label htmlFor="submit-content" className={LABEL}>
+              YouTube link
+            </label>
+            <input
+              id="submit-content"
+              type="url"
+              value={content}
+              onChange={(e) => handleVideoUrlChange(e.target.value)}
+              placeholder={PLACEHOLDER.videos}
+              required
+              className={FIELD}
+            />
+          </div>
+          {titleField}
+          <div>
+            <label htmlFor="submit-video-desc" className={LABEL}>
+              What is it about? <span className="font-normal text-stone">Optional</span>
+            </label>
+            <textarea
+              id="submit-video-desc"
+              value={videoDescription}
+              onChange={(e) => setVideoDescription(e.target.value)}
+              rows={3}
+              className={`${FIELD} h-auto py-3 resize-y`}
+            />
+          </div>
+        </>
+      ) : (
+        <>
+          <CoverPicker value={coverUrl} onChange={setCoverUrl} onBusyChange={setCoverBusy} signedIn={signedIn} />
+          {titleField}
+          <div>
+            {isRichType(type) ? (
+              <>
+                <p className={LABEL}>{type === "others" ? "Your piece" : "Your writing"}</p>
+                <RichTextEditor
+                  key={type}
+                  value={content}
+                  onChange={setContent}
+                  placeholder={PLACEHOLDER[type]}
+                  minHeight={type === "others" ? "200px" : "420px"}
+                  uploadImage={uploadImage}
+                  onBusyChange={setEditorBusy}
+                />
+              </>
+            ) : (
+              <>
+                <label htmlFor="submit-content" className={LABEL}>
+                  Your poem
+                </label>
+                <textarea
+                  id="submit-content"
+                  value={content}
+                  onChange={(e) => setContent(e.target.value)}
+                  rows={14}
+                  placeholder={PLACEHOLDER.poems}
+                  required
+                  className="w-full rounded-xl border border-stone-edge bg-white px-5 py-4 text-xl leading-[1.6] text-ink placeholder:text-stone focus:outline-none focus:border-gold focus:ring-1 focus:ring-gold transition resize-y"
+                  style={{ fontFamily: "var(--font-display)" }}
+                />
+              </>
+            )}
+          </div>
+        </>
+      )}
+
+      {/* Details */}
+      <div className="grid gap-6 sm:grid-cols-2 border-t border-stone-edge pt-8">
         <div>
-          <label
-            htmlFor="submit-type"
-            className="block text-xs font-bold tracking-widest text-gold-deep uppercase mb-2"
-            style={{ fontFamily: "var(--font-accent)" }}
-          >
-            Content Type <span className="text-gold">*</span>
+          <label htmlFor="submit-topic" className={LABEL}>
+            Topic
           </label>
           <select
-            id="submit-type"
-            value={type}
-            onChange={(e) => handleTypeChange(e.target.value as LibraryType)}
-            disabled={isEditing}
-            className="w-full px-4 py-3 rounded-2xl border border-stone-edge bg-vellum text-ink text-sm font-medium focus:outline-none focus:border-gold focus:ring-1 focus:ring-gold transition duration-140 cursor-pointer disabled:opacity-60 disabled:cursor-default"
+            id="submit-topic"
+            value={topic}
+            onChange={(e) => setTopic(e.target.value)}
+            required
+            className={`${FIELD} cursor-pointer`}
           >
-            <option value="poems">Poem</option>
-            <option value="write-ups">Write-Up / Reflection</option>
-            <option value="long-messages">Long Message / Sermon</option>
-            <option value="videos">Video (YouTube)</option>
-            <option value="others">Other Material</option>
+            <option value="" disabled>
+              Choose a topic
+            </option>
+            {topics.map((t) => (
+              <option key={t.id} value={t.name}>
+                {t.name}
+              </option>
+            ))}
           </select>
-          {isEditing && (
-            <p className="text-[10px] text-stone-light mt-1">Content type can&rsquo;t be changed when editing.</p>
+          {showNewTopicInput ? (
+            <div className="mt-3">
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={newTopicName}
+                  onChange={(e) => setNewTopicName(e.target.value)}
+                  aria-label="New topic"
+                  placeholder="New topic"
+                  autoFocus
+                  className={`${FIELD} min-w-0 flex-1`}
+                />
+                <button
+                  type="button"
+                  onClick={handleAddTopic}
+                  disabled={isAddingTopic}
+                  className="h-12 rounded-xl bg-ink px-4 text-sm font-semibold text-vellum hover:bg-gold-deep disabled:opacity-60 transition-colors"
+                >
+                  {isAddingTopic ? "Adding…" : "Add"}
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowNewTopicInput(false);
+                  setNewTopicName("");
+                  setTopicError("");
+                }}
+                className="mt-2 text-sm text-stone hover:text-ink"
+              >
+                Cancel
+              </button>
+              {topicError && (
+                <p role="alert" className="mt-2 text-sm text-danger-earthen">
+                  {topicError}
+                </p>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setShowNewTopicInput(true)}
+              className="mt-2 text-sm font-medium text-gold-deep hover:text-ink"
+            >
+              Can&rsquo;t find it? Add a topic
+            </button>
           )}
         </div>
 
         <div>
-          <div className="flex items-center justify-between mb-2">
-            <label
-              htmlFor="submit-author"
-              className="block text-xs font-bold tracking-widest text-stone uppercase"
-              style={{ fontFamily: "var(--font-accent)" }}
-            >
-              {editor.isVideo ? "Speaker / Creator" : "Author"}{" "}
-              <span className="text-stone-light font-normal">(optional)</span>
-            </label>
-            {signedInName && (
-              <span className="text-[10px] text-gold-deep flex items-center gap-1">
-                <svg className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                </svg>
-                Signed in
-              </span>
-            )}
-          </div>
+          <label htmlFor="submit-author" className={LABEL}>
+            {isVideo ? "Speaker" : "Author"} <span className="font-normal text-stone">Optional</span>
+          </label>
           <input
             id="submit-author"
             type="text"
             value={author}
             onChange={(e) => setAuthor(e.target.value)}
             placeholder="Anonymous"
-            className="w-full px-4 py-3 rounded-2xl border border-stone-edge bg-vellum text-ink text-sm font-medium placeholder:text-stone-light focus:outline-none focus:border-gold focus:ring-1 focus:ring-gold transition duration-140"
+            className={FIELD}
           />
         </div>
-      </div>
 
-      {/* Source URL — shown for non-video types */}
-      {!editor.isVideo && (
-        <div>
-          <label
-            htmlFor="submit-source-url"
-            className="block text-xs font-bold tracking-widest text-gold-deep uppercase mb-2"
-            style={{ fontFamily: "var(--font-accent)" }}
-          >
-            Original Source Link{" "}
-            <span className="text-stone-light font-normal normal-case tracking-normal">
-              (optional — if published elsewhere first)
-            </span>
-          </label>
-          <input
-            id="submit-source-url"
-            type="url"
-            value={sourceUrl}
-            onChange={(e) => setSourceUrl(e.target.value)}
-            placeholder="https://medium.com/your-article or your blog URL…"
-            className="w-full px-4 py-3 rounded-2xl border border-stone-edge bg-vellum text-ink text-sm font-medium placeholder:text-stone-light focus:outline-none focus:border-gold focus:ring-1 focus:ring-gold transition duration-140"
-          />
-          <p className="text-xs text-stone-light mt-1.5">
-            If this piece was first published on your blog, Substack, or another platform, paste the link here so readers can find the original.
-          </p>
-        </div>
-      )}
-
-      {/* Title */}
-      <div>
-        <div className="flex items-center justify-between mb-2">
-          <label
-            htmlFor="submit-title"
-            className="block text-xs font-bold tracking-widest text-gold-deep uppercase"
-            style={{ fontFamily: "var(--font-accent)" }}
-          >
-            Title <span className="text-gold">*</span>
-          </label>
-          {fetchingTitle && (
-            <span className="text-[10px] text-stone-light italic flex items-center gap-1">
-              <svg className="w-3 h-3 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" strokeLinecap="round"/>
-              </svg>
-              Fetching title…
-            </span>
-          )}
-        </div>
-        <input
-          id="submit-title"
-          type="text"
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          placeholder={editor.isVideo ? "Paste a YouTube link above to auto-fill" : "Give this piece a title"}
-          required
-          className={`w-full px-4 py-3 rounded-2xl border bg-vellum text-ink text-sm font-medium placeholder:text-stone-light focus:outline-none focus:ring-1 transition duration-140 ${
-            fetchingTitle
-              ? "border-gold/50 focus:border-gold focus:ring-gold/30 animate-pulse"
-              : "border-stone-edge focus:border-gold focus:ring-gold"
-          }`}
-        />
-      </div>
-
-      {/* Topic */}
-      <div>
-        <div className="flex justify-between items-center mb-2">
-          <label
-            htmlFor="submit-topic"
-            className="block text-xs font-bold tracking-widest text-gold-deep uppercase"
-            style={{ fontFamily: "var(--font-accent)" }}
-          >
-            Topic / Category <span className="text-gold">*</span>
-          </label>
-          {!showNewTopicInput && (
-            <button
-              type="button"
-              onClick={() => setShowNewTopicInput(true)}
-              className="text-[10px] font-bold text-gold hover:text-gold-deep uppercase tracking-wider transition-colors duration-140"
-              style={{ fontFamily: "var(--font-accent)" }}
-            >
-              + Suggest a new topic
-            </button>
-          )}
-        </div>
-
-        {!showNewTopicInput ? (
-          <select
-            id="submit-topic"
-            value={topic}
-            onChange={(e) => setTopic(e.target.value)}
-            required
-            className="w-full px-4 py-3 rounded-2xl border border-stone-edge bg-vellum text-ink text-sm font-medium focus:outline-none focus:border-gold focus:ring-1 focus:ring-gold transition duration-140 cursor-pointer"
-          >
-            <option value="" disabled>Select a topic tag...</option>
-            {topics.map((t) => (
-              <option key={t.id} value={t.name}>{t.name}</option>
-            ))}
-          </select>
-        ) : (
-          <div className="bg-parchment-soft border border-gold-soft/50 rounded-2xl p-4">
-            <span className="block text-[10px] font-bold text-gold-deep uppercase tracking-widest mb-2" style={{ fontFamily: "var(--font-accent)" }}>
-              Suggest new topic tag
-            </span>
-            <div className="flex flex-col sm:flex-row gap-3">
-              <input
-                type="text"
-                value={newTopicName}
-                onChange={(e) => setNewTopicName(e.target.value)}
-                placeholder="e.g. Grace, Perseverance, Eschatology..."
-                className="flex-1 px-4 py-2.5 rounded-xl border border-stone-edge bg-vellum text-ink text-sm placeholder:text-stone-light focus:outline-none focus:border-gold focus:ring-1 focus:ring-gold transition"
-              />
-              <div className="flex gap-2 justify-end">
-                <button
-                  type="button"
-                  onClick={handleAddTopic}
-                  disabled={isAddingTopic}
-                  className="px-4 py-2.5 rounded-xl bg-ink text-vellum hover:bg-stone disabled:opacity-60 text-xs font-bold tracking-wide transition-colors"
-                >
-                  {isAddingTopic ? "Adding..." : "Add Tag"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setShowNewTopicInput(false); setNewTopicName(""); setTopicError(""); }}
-                  className="px-4 py-2.5 rounded-xl border border-stone-edge text-stone hover:text-ink text-xs font-bold tracking-wide transition"
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-            {topicError && <p className="mt-2 text-[11px] text-red-600 italic">{topicError}</p>}
-          </div>
-        )}
-      </div>
-
-      {/* Content — video URL, rich text editor, or plain textarea depending on type */}
-      <div>
-        <div className="flex justify-between items-baseline mb-2">
-          <label
-            htmlFor="submit-content"
-            className="block text-xs font-bold tracking-widest text-gold-deep uppercase"
-            style={{ fontFamily: "var(--font-accent)" }}
-          >
-            {editor.contentLabel} <span className="text-gold">*</span>
-          </label>
-          {!editor.isVideo && type !== "write-ups" && type !== "long-messages" && (
-            <span className="text-[10px] text-stone-light font-medium">
-              {type === "poems" ? "Whitespace preserved" : "Double Enter = new paragraph"}
-            </span>
-          )}
-        </div>
-
-        <p className="text-[11px] text-stone-mid mb-3 italic">{editor.hint}</p>
-
-        {editor.isVideo ? (
-          /* Video: URL field + optional description */
-          <div className="space-y-4">
+        {!isVideo && (
+          <div className="sm:col-span-2">
+            <label htmlFor="submit-source-url" className={LABEL}>
+              First published somewhere else? <span className="font-normal text-stone">Optional</span>
+            </label>
             <input
-              id="submit-content"
+              id="submit-source-url"
               type="url"
-              value={content}
-              onChange={(e) => handleVideoUrlChange(e.target.value)}
-              placeholder={editor.placeholder}
-              required
-              className="w-full px-4 py-3 rounded-2xl border border-stone-edge bg-vellum text-ink text-sm font-medium placeholder:text-stone-light focus:outline-none focus:border-gold focus:ring-1 focus:ring-gold transition duration-140"
+              value={sourceUrl}
+              onChange={(e) => setSourceUrl(e.target.value)}
+              placeholder="Paste the link to the original"
+              className={FIELD}
             />
-            <div>
-              <label
-                htmlFor="submit-video-desc"
-                className="block text-xs font-bold tracking-widest text-stone uppercase mb-2"
-                style={{ fontFamily: "var(--font-accent)" }}
-              >
-                Description <span className="text-stone-light font-normal">(optional)</span>
-              </label>
-              <textarea
-                id="submit-video-desc"
-                value={videoDescription}
-                onChange={(e) => setVideoDescription(e.target.value)}
-                rows={3}
-                placeholder="Briefly describe what this video is about…"
-                className="w-full px-4 py-3 rounded-2xl border border-stone-edge bg-vellum text-ink text-sm placeholder:text-stone-light focus:outline-none focus:border-gold focus:ring-1 focus:ring-gold transition duration-140 resize-none"
-              />
-            </div>
           </div>
-        ) : type === "write-ups" || type === "long-messages" ? (
-          /* Rich text editor for prose types */
-          <RichTextEditor
-            value={content}
-            onChange={setContent}
-            placeholder={editor.placeholder}
-            minHeight={type === "long-messages" ? "420px" : "280px"}
-          />
-        ) : (
-          /* Plain textarea for poems and others */
-          <>
-            <textarea
-              id="submit-content"
-              value={content}
-              onChange={(e) => setContent(e.target.value)}
-              rows={12}
-              placeholder={editor.placeholder}
-              required
-              className={`w-full px-6 py-5 rounded-3xl border border-stone-edge bg-vellum text-ink text-sm placeholder:text-stone-light/70 focus:outline-none focus:border-gold focus:ring-1 focus:ring-gold transition duration-140 resize-y min-h-[280px] ${
-                type === "poems" ? "text-center font-serif leading-loose" : "font-sans leading-relaxed"
-              }`}
-              style={
-                type === "poems"
-                  ? { fontFamily: "var(--font-display)", fontSize: "1rem", lineHeight: "2rem" }
-                  : undefined
-              }
-            />
-            <div className="flex justify-end mt-2 text-[10px] text-stone-light">
-              <span>{content.length} characters</span>
-            </div>
-          </>
         )}
       </div>
 
-      <button
-        type="submit"
-        disabled={isSubmitting}
-        className="w-full py-4 px-6 rounded-full bg-ink hover:bg-stone text-vellum font-bold text-xs tracking-widest uppercase transition-all duration-140 disabled:opacity-60 disabled:cursor-not-allowed hover:shadow-md cursor-pointer"
-        style={{ fontFamily: "var(--font-accent)" }}
-      >
-        {isSubmitting
-        ? (isEditing ? "Saving changes…" : "Submitting to the library...")
-        : (isEditing ? "Save Changes" : "Submit to Content Library")}
-      </button>
+      <div>
+        {submitError && (
+          <p role="alert" className="mb-4 rounded-xl border border-danger-earthen/30 bg-danger-earthen/5 px-4 py-3 text-sm text-danger-earthen">
+            {submitError}
+          </p>
+        )}
+        <button
+          type="submit"
+          disabled={isSubmitting || uploading}
+          className="w-full sm:w-auto h-12 px-8 rounded-full bg-ink text-sm font-semibold text-vellum hover:bg-gold-deep transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+        >
+          {uploading ? "Uploading image…" : isSubmitting ? "Sending…" : isEditing ? "Save changes" : "Submit for review"}
+        </button>
+        <p className="mt-3 text-sm text-stone">An admin reviews every piece before it goes live.</p>
+      </div>
     </form>
   );
 }

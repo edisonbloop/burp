@@ -3,6 +3,52 @@
 import { getSupabase } from "./supabase";
 import type { LibraryItem, Topic, LibraryItemFormData, LibraryType } from "@/types/library";
 import { revalidatePath } from "next/cache";
+import { excerptOf, isLibraryImage } from "./library-format";
+import { sanitizeContent } from "./library-sanitize";
+
+const MAX_IMAGE_BYTES = 750 * 1024; // the browser compresses to ≤700 KB; server actions cap bodies at 1 MB
+
+/** The signed-in member behind a browser access token, or null. */
+async function memberId(accessToken: string | null | undefined) {
+  if (!accessToken) return null;
+  try {
+    const { data } = await getSupabase().auth.getUser(accessToken);
+    return data.user?.id ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function saveError(message: string) {
+  return message.includes("cover_url")
+    ? "Cover images aren't switched on yet. Remove the cover to save, and ask an admin to run schema-library-images.sql."
+    : message;
+}
+
+/** Upload one (already compressed) image for a cover or article. Members only. */
+export async function uploadLibraryImage(formData: FormData): Promise<{ url?: string; error?: string }> {
+  const token = formData.get("token");
+  if (!(await memberId(typeof token === "string" ? token : null))) {
+    return { error: "Please sign in to add images." };
+  }
+  const file = formData.get("file");
+  if (!(file instanceof File)) return { error: "No image received." };
+  if (!/^image\/(jpeg|png|webp)$/.test(file.type)) return { error: "Please choose a JPG, PNG or WebP image." };
+  if (file.size > MAX_IMAGE_BYTES) return { error: "That image is too large." };
+
+  try {
+    const bucket = getSupabase().storage.from("library");
+    const path = `images/${crypto.randomUUID()}.${file.type.split("/")[1].replace("jpeg", "jpg")}`;
+    const { error } = await bucket.upload(path, Buffer.from(await file.arrayBuffer()), {
+      contentType: file.type,
+      cacheControl: "31536000",
+    });
+    if (error) return { error: "Couldn't upload the image. " + error.message };
+    return { url: bucket.getPublicUrl(path).data.publicUrl };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : "Couldn't upload the image." };
+  }
+}
 
 /**
  * Fetch topics ordered alphabetically
@@ -148,13 +194,14 @@ export async function getLibraryItemById(id: string): Promise<LibraryItem | null
  * Submit new spiritual content material
  */
 export async function createLibraryItem(
-  data: LibraryItemFormData
+  data: LibraryItemFormData,
+  accessToken: string | null
 ): Promise<{ error?: string }> {
   try {
     const supabase = getSupabase();
     
     const title = data.title.trim();
-    const content = data.content.trim();
+    const content = sanitizeContent(data.content.trim());
     const author = data.author?.trim() || null;
     const topic = data.topic.trim();
 
@@ -162,11 +209,8 @@ export async function createLibraryItem(
       return { error: "Missing required fields (Title, Content, and Topic are mandatory)" };
     }
 
-    // Generate short excerpt (first 150 chars)
-    let excerpt = content;
-    if (content.length > 150) {
-      excerpt = content.substring(0, 150).trim() + "...";
-    }
+    const excerpt = excerptOf({ type: data.type, content });
+    const userId = await memberId(accessToken);
 
     // Insert library item
     const { error } = await supabase.from("library_items").insert({
@@ -177,13 +221,14 @@ export async function createLibraryItem(
       author,
       topic,
       source_url: data.sourceUrl?.trim() || null,
-      user_id: data.userId || null,
+      user_id: userId,
+      ...(data.coverUrl && isLibraryImage(data.coverUrl) ? { cover_url: data.coverUrl } : {}),
       featured: false,
       approved: false,
       view_count: 0,
     });
 
-    if (error) return { error: error.message };
+    if (error) return { error: saveError(error.message) };
 
     // Revalidate paths so browser views update instantly
     revalidatePath("/library");
@@ -201,8 +246,8 @@ export async function createLibraryItem(
  */
 export async function updateLibraryItem(
   itemId: string,
-  userId: string,
-  data: Omit<LibraryItemFormData, "userId">
+  data: LibraryItemFormData,
+  accessToken: string | null
 ): Promise<{ error?: string }> {
   try {
     const supabase = getSupabase();
@@ -215,10 +260,11 @@ export async function updateLibraryItem(
       .single();
 
     if (fetchErr || !existing) return { error: "Item not found." };
-    if (existing.user_id !== userId) return { error: "You don't have permission to edit this item." };
+    const userId = await memberId(accessToken);
+    if (!userId || existing.user_id !== userId) return { error: "You don't have permission to edit this item." };
 
     const title   = data.title.trim();
-    const content = data.content.trim();
+    const content = sanitizeContent(data.content.trim());
     const author  = data.author?.trim() || null;
     const topic   = data.topic.trim();
 
@@ -226,11 +272,7 @@ export async function updateLibraryItem(
       return { error: "Title, content, and topic are required." };
     }
 
-    // Regenerate excerpt — strip HTML tags for rich content
-    const plainText = content.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-    const excerpt = plainText.length > 150
-      ? plainText.slice(0, 150).trim() + "…"
-      : plainText;
+    const excerpt = excerptOf({ type: existing.type, content });
 
     const { error } = await supabase
       .from("library_items")
@@ -241,11 +283,14 @@ export async function updateLibraryItem(
         author,
         topic,
         source_url: data.sourceUrl?.trim() || null,
+        ...(data.coverUrl !== undefined
+          ? { cover_url: data.coverUrl && isLibraryImage(data.coverUrl) ? data.coverUrl : null }
+          : {}),
         approved: false, // back to pending after any edit
       })
       .eq("id", itemId);
 
-    if (error) return { error: error.message };
+    if (error) return { error: saveError(error.message) };
 
     revalidatePath("/library");
     revalidatePath(`/library/type/${data.type}`);
